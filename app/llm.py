@@ -7,7 +7,7 @@ import secrets
 import time
 
 from . import proc
-from .config import CLAUDE, EMPTY, REPORT_MODEL
+from .config import CLAUDE, EMPTY, HOME, REPORT_MODEL
 
 SYSTEM = """You turn transcripts of Russian-language videos into precise, complete English reports.
 
@@ -39,7 +39,11 @@ class LoginNeeded(Exception):
 def child_env():
     # Without these the CLI falls back to the subscription login.
     drop = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDECODE"}
-    return {k: v for k, v in os.environ.items() if k not in drop}
+    env = {k: v for k, v in os.environ.items() if k not in drop}
+    token = HOME / "claude-token"  # from "claude setup-token", only needed if launchd cannot use the normal login
+    if token.exists():
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = token.read_text().strip()
+    return env
 
 
 def command(schema, effort="medium"):

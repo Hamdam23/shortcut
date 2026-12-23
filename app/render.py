@@ -7,7 +7,7 @@ from . import db
 from .config import hms, parse_hms
 
 ICON = {"correct": "✅", "partly correct": "🟡", "wrong": "❌", "not answered": "⬜"}
-TIME = re.compile(r"\[(\d{1,2}:\d{2}:\d{2})\](?!\()|(?<![\d:])(\d{1,2}:\d{2}:\d{2})(?![\d:]|\]\()")
+TIME = re.compile(r"\[(\d{1,2}:\d{2}:\d{2})\](?!\()|(?<!\d)(?<!\d:)(\d{1,2}:\d{2}:\d{2})(?!:?\d|\]\()")
 
 
 class Writer:
@@ -66,7 +66,8 @@ def topics(w, part, promo):
             w.add(f"**Viewer question** {w.line(v['timestamp'])} ({w.line(v['asked_by']) or 'viewer'}): {w.line(v['question'])}",
                   f"**Answer** ({w.line(v['answered_by']) or 'speaker unsure'}): {w.text(v['answer'])}")
     if promos and promo:
-        w.add("### Promo", w.text(promo) + "\n\n(" + ", ".join(w.link(t["s"]) for t in promos) + ")")
+        text = w.text(promo)
+        w.add("### Promo", text if "](https" in text else text + " (" + ", ".join(w.link(t["s"]) for t in promos) + ")")
 
 
 def points(w, title, items):
@@ -84,6 +85,9 @@ def question(w, n, x, a, screens):
     w.add(f"*{x['kind'].capitalize()} · {w.line(x['topic'])}{' · asked by ' + asked if asked else ''}*",
           f"**In Russian:** {w.line(x['question_ru'])}{note}")
     for s in screens:
+        if not s["found"]:
+            why = "this piece of the video could not be fetched" if s.get("error") else "no code could be read there"
+            w.add(f"*The screen was discussed at {w.link(s['from'])}-{w.link(s['to'])}, but {why}.*")
         for snip in s["snippets"]:
             w.add(f"**Code on screen** ({w.link(s['from'])}-{w.link(s['to'])}) {w.line(snip['name'])}",
                   fence(snip["code"], snip["language"]), w.text(snip["notes"]))
@@ -126,7 +130,7 @@ def markdown(job):
         w.add("The video starts with the interview.")
 
     w.add("## Part 2. The interview")
-    screens = [x for k, x in s.items() if k.startswith("screen:") and x["found"]]
+    screens = [x for k, x in s.items() if k.startswith("screen:")]
     answers = [(x, s[f"answer:{x['id']}"]) for x in sec["questions"]]
     for n, (x, a) in enumerate(answers, 1):
         question(w, n, x, a, [c for c in screens if x["id"] in c["questions"]])
@@ -139,9 +143,9 @@ def markdown(job):
     topics(w, sec["after"], summary["promo_after"])
 
     w.add("## Part 4. Summary", "### All questions")
-    rows = ["| # | Time | Topic | Question | Verdict |", "|---|---|---|---|---|"]
+    rows = ["| # | Time | Topic | Verdict |", "|---|---|---|---|"]
     for n, (x, a) in enumerate(answers, 1):
-        rows.append(f"| {n} | {w.link(x['s'])} | {cell(w.line(x['topic']))} | {cell(w.line(x['question_en']))} "
+        rows.append(f"| {n} | {w.link(x['s'])} | {cell(w.line(x['topic']))} "
                     f"| {ICON[a['verdict']]} {a['verdict']} |")
     w.add("\n".join(rows))
     count = {v: sum(a["verdict"] == v for _, a in answers) for v in ICON}

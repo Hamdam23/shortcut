@@ -1,0 +1,48 @@
+# Video Report
+
+Paste a YouTube link to a Russian video, get a complete English report. Runs only on this Mac.
+
+## Install or update
+
+```bash
+./install.sh
+```
+
+It installs ffmpeg, Deno and Python with Homebrew, sets up the app in `~/.video-report`, starts it at login with a
+LaunchAgent, puts **Video Report** in `~/Applications`, and checks from inside the LaunchAgent that everything works.
+
+## Test with the real video
+
+```bash
+./verify.py
+```
+
+Runs https://www.youtube.com/watch?v=Lyw2rz4m-Nw from start to finish through the LaunchAgent and prints what passed.
+If a job stops, run it again: finished steps are not repeated.
+
+## Good to know
+
+- Address: `http://127.0.0.1:8765`, or the next free port. The current one is in `~/.video-report/port`.
+- Russian captions are used if the video has them, made by people first, then automatic ones. "Better quality" ignores
+  automatic captions and transcribes with Whisper large-v3 (3 GB download the first time).
+- The report is written by `claude -p` on your subscription. At a usage limit the job waits and continues by itself.
+- Another model: `REPORT_MODEL=opus ./install.sh`
+- Closing the lid still puts the Mac to sleep. The job continues when it wakes up.
+- Log: `~/.video-report/logs/server.log`
+
+## Remove
+
+```bash
+launchctl bootout gui/$(id -u)/local.video-report
+rm -rf ~/.video-report ~/Library/LaunchAgents/local.video-report.plist "$HOME/Applications/Video Report.app"
+```
+
+## Development
+
+```bash
+~/.video-report/venv/bin/python -m pip install pytest httpx
+~/.video-report/venv/bin/python -m pytest tests
+```
+
+`app/speech.py` speech to text, `app/pipeline.py` the report steps, `app/llm.py` the `claude -p` call,
+`app/frames.py` code on screen, `app/render.py` Markdown, `app/worker.py` the queue, `app/server.py` and `app/index.html` the page.

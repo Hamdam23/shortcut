@@ -176,11 +176,25 @@ def test_resume_does_not_repeat_finished_steps():
 
 def test_report_text_is_safe_and_linked():
     w = render.Writer({"video_id": "Lyw2rz4m-Nw"}, 8640)
-    md = w.text("# Big\nAt 0:33:12 and [0:40:00], [unclear 0:41:00], not 9:99:99 `0:33:12`\n<script>alert(1)</script> [x](javascript:alert(1))")
+    md = w.text("# Big\nAt 0:33:12: and [0:40:00], [unclear 0:41:00], not 9:99:99 `0:33:12`\n<script>alert(1)</script> [x](javascript:alert(1))")
     assert md.count("&t=1992s") == 1 and "&t=2400s" in md and "&t=2460s" in md and "**Big**" in md
     html, _ = render.html(md)
     assert "<script>" not in html and 'href="javascript' not in html and 'target="_blank"' in html
     assert render.fence("a\n```\nb").startswith("````")
+
+
+def test_second_look_adds_only_new_things():
+    def topic(title, s, details="", advice=(), vq=(), **more):
+        return {"title": title, "timestamp": hms(s), "s": s, "promo": False, "details": details, "advice": list(advice),
+                "viewer_questions": [{"timestamp": hms(t), "question": x, "asked_by": "", "answered_by": "", "answer": ""} for t, x in vq], **more}
+    have = {"topics": [topic("Chat", 100, "Old.", ["Learn SQL first"], [(120, "Is Kotlin worth learning in 2026?")])], "feedback": []}
+    missed = {"topics": [topic("Chat", 100, "", ["Learn SQL first"], [(121, "Is Kotlin worth learning now?")], existing_topic="Chat"),
+                         topic("x", 105, "New fact.", [], [(110, "Do juniors need English?")], existing_topic="Chat"),
+                         topic("Resume", 50, "Use numbers.", existing_topic="")], "feedback": []}
+    topics = pipeline.add_missed(have, missed)["topics"]
+    assert [t["title"] for t in topics] == ["Resume", "Chat"]
+    assert topics[1]["details"] == "Old.\n\nNew fact." and topics[1]["advice"] == ["Learn SQL first"]
+    assert [v["question"] for v in topics[1]["viewer_questions"]] == ["Do juniors need English?", "Is Kotlin worth learning in 2026?"]
 
 
 def test_screen_ranges_are_shared():

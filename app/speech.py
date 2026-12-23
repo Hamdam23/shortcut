@@ -4,6 +4,7 @@ stdin:  {"audio": path, "model": repo, "windows": null or [[from, to], ...], "do
 stdout: one JSON object per line
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -82,12 +83,14 @@ def load_audio(path):
 def find_speech(audio):
     import torch
     from silero_vad import get_speech_timestamps, load_silero_vad
-    found = get_speech_timestamps(torch.from_numpy(audio), load_silero_vad(), sampling_rate=RATE, threshold=0.35,
+    found = get_speech_timestamps(torch.from_numpy(audio), load_silero_vad(onnx=True), sampling_rate=RATE, threshold=0.35,
                                   min_silence_duration_ms=400, speech_pad_ms=200, max_speech_duration_s=WINDOW - 1)
     return [[round(s["start"] / RATE, 2), round(s["end"] / RATE, 2)] for s in found]
 
 
 def model_path(repo):
+    if os.path.isdir(repo):
+        return repo
     from huggingface_hub import snapshot_download
     try:
         return snapshot_download(repo, local_files_only=True)

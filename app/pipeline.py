@@ -1,4 +1,5 @@
 """Transcript -> report. Every call to Claude is saved as a step, so a restart continues where it stopped."""
+import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
@@ -145,8 +146,10 @@ def about(bounds):
     return f"About the video: {bounds['summary']}\nPeople: {people}\n"
 
 
-TOPIC = obj(timestamp=STR, title=STR, promo={"type": "boolean"}, details=STR, advice=arr(STR),
-            viewer_questions=arr(obj(timestamp=STR, asked_by=STR, question=STR, answered_by=STR, answer=STR)))
+PARTS = dict(timestamp=STR, title=STR, promo={"type": "boolean"}, details=STR, advice=arr(STR),
+             viewer_questions=arr(obj(timestamp=STR, asked_by=STR, question=STR, answered_by=STR, answer=STR)))
+TOPIC = obj(**PARTS)
+MISSED = obj(existing_topic=STR, **PARTS)
 FEEDBACK = obj(timestamp=STR, kind={"type": "string", "enum": ["strength", "weakness", "level", "study", "other"]},
                said_by=STR, text=STR)
 
@@ -192,18 +195,50 @@ hire or not), what they should study. One item per point, with who said it. Also
 
     def check(span):
         have = db.get_step(ctx.id, f"{prefix}:{span[0]:06d}")
-        seen = "\n".join([f"[{t['timestamp']}] {t['title']}: {t['details']} | advice: {'; '.join(t['advice'])} | viewer "
-                          f"questions: {'; '.join(v['question'] for v in t['viewer_questions'])}" for t in have["topics"]]
-                         + [f"[{f['timestamp']}] {f['kind']}: {f['text']}" for f in have["feedback"]])
-        return keep(llm.ask(ctx.id, rules + "\nThis part was already reported on once; those notes are in the data after "
-                            "ALREADY REPORTED. Read the transcript again and return ONLY what the notes miss: topics, facts, "
-                            "advice or viewer questions that are not there. Return empty lists if nothing is missing.",
-                            data(span) + "\n--- ALREADY REPORTED ---\n" + seen, schema), span)
+        notes = json.dumps([{k: v for k, v in x.items() if k != "s"} for x in have["topics"] + have["feedback"]],
+                           ensure_ascii=False, indent=1)
+        extra = {**schema, "properties": {**schema["properties"], "topics": arr(MISSED)}}
+        return keep(llm.ask(ctx.id, rules + """
+
+This part was already reported on. That report is in the data after ALREADY REPORTED. Read the transcript again, line by \
+line, and return ONLY what the report does not say yet. Leave out everything it already has, even if you would word it \
+differently. Return empty lists if nothing is missing; that is the normal case.
+- existing_topic: the exact title of the reported topic the missing facts belong to, "" only for a topic that is missing completely.
+- details: only the missing facts, as normal report text for the reader, "" if none. Never mention the report, notes or what was missing.""",
+                            data(span) + "\n--- ALREADY REPORTED ---\n" + notes, extra), span)
 
     spans = chunks(a, b, 600, 0)
     found = ctx.each(stage, spans, lambda s: f"{prefix}:{s[0]:06d}", first)
-    found += ctx.each(stage + ": second look", spans, lambda s: f"{prefix}-check:{s[0]:06d}", check)
-    return {k: sorted((x for r in found for x in r[k]), key=lambda x: x["s"]) for k in ("topics", "feedback")}
+    missed = ctx.each(stage + ": second look", spans, lambda s: f"{prefix}-check:{s[0]:06d}", check)
+    return add_missed({k: [x for r in found for x in r[k]] for k in ("topics", "feedback")},
+                      {k: [x for r in missed for x in r[k]] for k in ("topics", "feedback")})
+
+
+def add_missed(have, missed):
+    """Put what the second look found into the topic it belongs to, without repeating what is there."""
+    questions = [v for t in have["topics"] for v in t["viewer_questions"]]
+    advice = [a for t in have["topics"] for a in t["advice"]]
+
+    def new_question(v):
+        s = parse_hms(v["timestamp"]) or 0
+        return not any(abs(s - (parse_hms(o["timestamp"]) or 0)) <= 60 and similar(v["question"], o["question"]) > 0.5
+                       for o in questions)
+
+    for t in missed["topics"]:
+        t["viewer_questions"] = [v for v in t["viewer_questions"] if new_question(v)]
+        t["advice"] = [a for a in t["advice"] if not any(similar(a, o) > 0.6 for o in advice)]
+        if not (t["details"].strip() or t["viewer_questions"] or t["advice"]):
+            continue
+        home = next((o for o in have["topics"] if o["title"] == t["existing_topic"]), None)
+        if home is None:
+            have["topics"].append(t)
+        else:
+            home["details"] = (home["details"] + "\n\n" + t["details"]).strip()
+            home["advice"] += t["advice"]
+            home["viewer_questions"] = sorted(home["viewer_questions"] + t["viewer_questions"],
+                                              key=lambda v: parse_hms(v["timestamp"]) or 0)
+    have["feedback"] += [f for f in missed["feedback"] if not any(similar(f["text"], o["text"]) > 0.6 for o in have["feedback"])]
+    return {k: sorted(v, key=lambda x: x["s"]) for k, v in have.items()}
 
 
 QUESTION = obj(timestamp=STR, question_ru=STR, question_en=STR, asked_by=STR, topic=STR,
