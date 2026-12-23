@@ -1,0 +1,7 @@
+fastapi>=0.115,<1
+uvicorn>=0.34,<1
+markdown-it-py>=3,<5
+mlx-whisper==0.4.3
+silero-vad>=6.2,<7
+numpy
+yt-dlp[default]
