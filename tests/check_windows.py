@@ -87,6 +87,17 @@ for kind in ("Desktop", "Programs", "Startup"):
                              f"[Environment]::GetFolderPath('{kind}')"], capture_output=True, text=True, encoding="utf-8").stdout.strip()
     check(f"icon in {kind}", (Path(folder) / "Video Report.lnk").exists(), folder)
 
+old = int((ROOT / "pid").read_text())
+subprocess.run(["taskkill", "/F", "/T", "/PID", str(old)], check=True, capture_output=True)
+time.sleep(1)
+os.startfile(Path(folder) / "Video Report.lnk")  # the same as a double click, on the one that opens no browser
+for _ in range(100):
+    time.sleep(0.3)
+    if len(programs("--log")) == 1 and int((ROOT / "pid").read_text()) != old:
+        break
+time.sleep(3)
+check("the icon starts the app", len(programs("--log")) == 1 and "Video Report" in api("/"), str(programs("--log")))
+
 if len(sys.argv) > 1:
     import ctranslate2, onnxruntime  # noqa: E401, F401
     kernel, name = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.create_unicode_buffer(500)

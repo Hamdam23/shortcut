@@ -32,12 +32,18 @@
         $found | Where-Object { Test-Path $_ } | Select-Object -First 1
     }
     function New-Shortcut($place, $arguments) {
+        # WScript.Shell can make a shortcut but loses Russian letters, Shell.Application keeps them but only changes one.
         $folder = [Environment]::GetFolderPath($place, 'Create')
-        $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $folder 'Video Report.lnk'))
-        $link.TargetPath = "$Root\python\pythonw.exe"
+        $draft = "$env:PUBLIC\video-report.lnk"
+        $link = (New-Object -ComObject WScript.Shell).CreateShortcut($draft)
+        $link.TargetPath = "$System\cmd.exe"
+        $link.Save()
+        Move-Item -Force $draft "$folder\Video Report.lnk"
+        $link = (New-Object -ComObject Shell.Application).NameSpace($folder).ParseName('Video Report.lnk').GetLink
+        $link.Path = "$Root\python\pythonw.exe"
         $link.Arguments = "-s -m app.launch $arguments"
         $link.WorkingDirectory = $Root
-        $link.IconLocation = "$Root\icon.ico"
+        $link.SetIconLocation("$Root\icon.ico", 0)
         $link.Save()
     }
 
