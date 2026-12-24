@@ -14,9 +14,9 @@ MAX_FRAMES = 6
 
 
 def has_video(path):
-    r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                        "stream=codec_name:stream_disposition=attached_pic", "-of", "json", path], capture_output=True, text=True)
-    streams = json.loads(r.stdout or "{}").get("streams") or []
+    _, out, _ = proc.output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                             "stream=codec_name:stream_disposition=attached_pic", "-of", "json", path])
+    streams = json.loads(out or "{}").get("streams") or []
     return bool(streams) and not (streams[0].get("disposition") or {}).get("attached_pic")
 
 
@@ -47,7 +47,7 @@ def pick(folder, count=MAX_FRAMES):
     kept, last = [], None
     for path in sorted(folder.glob("*.jpg")):
         raw = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-vf", "scale=96:54,format=gray", "-f", "rawvideo", "-"],
-                             capture_output=True).stdout
+                             capture_output=True, **proc.QUIET).stdout
         img = np.frombuffer(raw, np.uint8).astype(np.int16)
         if last is None or len(img) != len(last) or np.mean(np.abs(img - last) > 24) > 0.03:
             kept.append(path)

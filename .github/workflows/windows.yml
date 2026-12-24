@@ -1,0 +1,55 @@
+name: Windows
+on:
+  push:
+    paths: [app/**, tests/**, install.ps1, requirements.txt, .github/workflows/windows.yml]
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        user: [plain, russian]
+    env:
+      WHISPER_MODEL: tiny
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - name: A user folder with a Russian name
+        if: matrix.user == 'russian'
+        run: |
+          $name = -join [char[]](0x0425, 0x0430, 0x043C, 0x0434, 0x0430, 0x043C)
+          New-Item -ItemType Directory "C:\Users\$name" | Out-Null
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "USERPROFILE=C:\Users\$name`n")
+      - name: Install the way the README says
+        if: matrix.user == 'plain'
+        run: Get-Content -Raw install.ps1 | Invoke-Expression
+      - name: Install from a folder
+        if: matrix.user == 'russian'
+        run: .\install.ps1
+      - name: Make a recording
+        run: |
+          Add-Type -AssemblyName System.Speech
+          $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $voice.SetOutputToWaveFile("$PWD\talk.wav")
+          1..12 | ForEach-Object { $voice.Speak("Question number $_. What is a hash map, and how does it work inside? A hash map keeps its entries in buckets.") }
+          $voice.Dispose()
+      - name: Unit tests
+        run: |
+          $python = "$env:USERPROFILE\.video-report\python\python.exe"
+          & $python -m pip install -q pytest httpx
+          & $python -m pytest -q tests
+      - name: Use the installed app
+        run: |
+          & "$env:USERPROFILE\.video-report\python\python.exe" -X utf8 tests\check_windows.py talk.wav
+      - name: Install again over the running app
+        run: |
+          .\install.ps1
+          & "$env:USERPROFILE\.video-report\python\python.exe" -X utf8 tests\check_windows.py
+      - name: Log
+        if: always()
+        run: Get-Content -Encoding UTF8 -Tail 60 "$env:USERPROFILE\.video-report\logs\server.log"

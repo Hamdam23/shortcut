@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The real test, through the running LaunchAgent: ./verify.py
+"""The real test, through the app that runs in the background: ./verify.py   (Windows: see README.md)
 Uses the finished report if there is one, otherwise it creates it first."""
 import json
 import os
@@ -40,8 +40,9 @@ def words(text):
     return [w for w in re.findall(r"\w+", text.lower()) if len(w) > 2]
 
 
-agent = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/local.video-report"], capture_output=True, text=True).stdout
-check("runs under launchd", "state = running" in agent, "local.video-report")
+if sys.platform == "darwin":
+    agent = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/local.video-report"], capture_output=True, text=True).stdout
+    check("runs under launchd", "state = running" in agent, "local.video-report")
 for name, c in api("/health?deep=1")["checks"].items():
     check(name, c["ok"], c["info"])
 
@@ -69,7 +70,7 @@ while True:
 md = api(f"/jobs/{job_id}/report")["markdown"]
 rows = api(f"/jobs/{job_id}/transcript")["rows"]
 out = Path(f"report-{VIDEO}.md").resolve()
-out.write_text(md)
+out.write_text(md, encoding="utf-8")
 
 check("transcript reaches the end", rows[-1]["t"] >= sec("2:20:00"), f"last line at {rows[-1]['time']}, expected about 2:24:00")
 m = re.search(r"^- Interview: \[([\d:]+)\]\S+ to \[([\d:]+)\]", md, re.M)

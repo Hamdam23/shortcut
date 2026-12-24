@@ -1,18 +1,18 @@
 import re
 import shutil
 import subprocess
-import sys
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
 from . import db, llm, pipeline, proc, render, worker, youtube
-from .config import CLAUDE, hms
+from .config import CLAUDE, PYTHON, hms
 
 
 @asynccontextmanager
@@ -112,9 +112,9 @@ async def upload(job_id: str, name: str, request: Request):
     with open(path, "wb") as f:
         async for part in request.stream():
             f.write(part)
-    check = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0",
-                            path], capture_output=True, text=True)
-    if not check.stdout.strip():
+    _, sound, _ = await run_in_threadpool(proc.output, ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",
+                                                        "stream=index", "-of", "csv=p=0", path])
+    if not sound.strip():
         path.unlink()
         raise HTTPException(400, "There is no sound in this file. Drop in an audio or video file.")
     db.q("delete from steps where job_id=? and (key='asr-plan' or key like 'asr:%')", job_id)
@@ -171,21 +171,19 @@ def download(job_id: str):
 
 @app.get("/api/health")
 def health(deep: bool = False):
-    """What this process can really reach. From launchd that is not the same as from a terminal."""
+    """What this process can really reach. In the background that is not the same as from a terminal."""
     def version(*cmd):
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-            text = (r.stdout or r.stderr).strip().splitlines()
-            return {"ok": r.returncode == 0, "info": text[0][:120] if text else "", "path": shutil.which(cmd[0]) or cmd[0]}
+            code, stdout, stderr = proc.output(cmd, timeout=60)
+            text = (stdout or stderr).strip().splitlines()
+            return {"ok": code == 0, "info": text[0][:120] if text else "", "path": shutil.which(cmd[0]) or cmd[0]}
         except (OSError, subprocess.TimeoutExpired) as e:
             return {"ok": False, "info": str(e)[:200]}
 
-    out = {"claude": version(CLAUDE, "--version"), "yt-dlp": version(sys.executable, "-m", "yt_dlp", "--version"),
+    out = {"claude": version(CLAUDE, "--version"), "yt-dlp": version(PYTHON, "-m", "yt_dlp", "--version"),
            "ffmpeg": version("ffmpeg", "-version"), "ffprobe": version("ffprobe", "-version"), "deno": version("deno", "--version"),
-           "caffeinate": {"ok": bool(shutil.which("caffeinate")), "info": shutil.which("caffeinate") or "missing"}}
+           "whisper": version(PYTHON, "-m", "app.speech", "--device")}
     if deep:
-        out["gpu"] = version(sys.executable, "-c", "import mlx.core as mx, sys; mx.eval(mx.ones(4) + 1); d = str(mx.default_device()); "
-                             "print(d); sys.exit('gpu' not in d)")
         try:
             began = time.time()
             r = llm.self_test()

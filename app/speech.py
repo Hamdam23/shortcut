@@ -1,4 +1,4 @@
-"""Speech to text with mlx-whisper. Runs as its own process, so the GPU memory is freed afterwards.
+"""Speech to text with Whisper. Runs as its own process, so its memory is freed afterwards.
 
 stdin:  {"audio": path, "model": repo, "windows": null or [[from, to], ...], "done": number already transcribed}
 stdout: one JSON object per line
@@ -9,8 +9,12 @@ import re
 import subprocess
 import sys
 import zlib
+from pathlib import Path
 
 import numpy as np
+
+from .config import MAC, WHISPER, WINDOWS
+from .proc import QUIET
 
 RATE = 16000
 WINDOW = 28.0   # Whisper looks at 30 s at a time
@@ -76,7 +80,7 @@ def pack(speech):
 
 def load_audio(path):
     raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-vn", "-f", "s16le", "-ac", "1",
-                          "-ar", str(RATE), "-"], stdout=subprocess.PIPE, check=True).stdout
+                          "-ar", str(RATE), "-"], stdout=subprocess.PIPE, check=True, **QUIET).stdout
     return np.frombuffer(raw, np.int16)
 
 
@@ -86,26 +90,92 @@ def as_float(audio):
 
 def find_speech(audio):
     """Where people speak, found ten minutes at a time to keep the memory use low."""
-    import torch
-    from silero_vad import get_speech_timestamps, load_silero_vad
-    vad, out, block = load_silero_vad(onnx=True), [], 600 * RATE
-    for start in range(0, len(audio), block):
-        for s in get_speech_timestamps(torch.from_numpy(as_float(audio[start:start + block])), vad, sampling_rate=RATE,
-                                       threshold=0.35, min_silence_duration_ms=400, speech_pad_ms=200,
-                                       max_speech_duration_s=WINDOW - 1):
+    if MAC:
+        import torch
+        from silero_vad import get_speech_timestamps, load_silero_vad
+        vad = load_silero_vad(onnx=True)
+
+        def find(block):
+            return get_speech_timestamps(torch.from_numpy(block), vad, sampling_rate=RATE, threshold=0.35,
+                                         min_silence_duration_ms=400, speech_pad_ms=200, max_speech_duration_s=WINDOW - 1)
+    else:
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+        options = VadOptions(threshold=0.35, min_silence_duration_ms=400, speech_pad_ms=200, max_speech_duration_s=WINDOW - 1)
+
+        def find(block):
+            return get_speech_timestamps(block, options)
+    out, size = [], 600 * RATE
+    for start in range(0, len(audio), size):
+        for s in find(as_float(audio[start:start + size])):
             out.append([round((start + s["start"]) / RATE, 2), round((start + s["end"]) / RATE, 2)])
     return out
 
 
-def model_path(repo):
+def get_model(repo, download):
+    """The folder of the model, downloaded if it is not there yet."""
     if os.path.isdir(repo):
         return repo
-    from huggingface_hub import snapshot_download
     try:
-        return snapshot_download(repo, local_files_only=True)
+        return download(repo, local_files_only=True)
     except Exception:
         emit(note="Downloading the Whisper model (first time only)")
-        return snapshot_download(repo)
+        return download(repo)
+
+
+def load_mlx(repo):
+    """Whisper on the GPU of a Mac."""
+    import mlx_whisper
+    from huggingface_hub import snapshot_download
+    path = get_model(repo, snapshot_download)
+
+    def hear(audio, hint, temperature):
+        result = mlx_whisper.transcribe(audio, path_or_hf_repo=path, language="ru", task="transcribe", initial_prompt=hint,
+                                        condition_on_previous_text=False, temperature=temperature, verbose=None)
+        return [(s["start"], s["end"], s["text"], s["no_speech_prob"], s["avg_logprob"]) for s in result["segments"]]
+    return hear
+
+
+def on_card():
+    """Whisper on an NVIDIA card. The model is in the current folder."""
+    if WINDOWS:  # the NVIDIA libraries come as Python packages, which Windows does not search
+        for folder in Path(sys.prefix).glob("Lib/site-packages/nvidia/*/bin"):
+            os.environ["PATH"] = f"{folder}{os.pathsep}{os.environ['PATH']}"
+    from faster_whisper import WhisperModel
+    model = WhisperModel(".", device="cuda", compute_type="auto")
+    list(model.transcribe(np.zeros(RATE, np.float32), language="ru")[0])
+    return model
+
+
+def load_faster_whisper(repo):
+    """Whisper on an NVIDIA card if the installer found one that works, otherwise on the processor."""
+    from faster_whisper import WhisperModel, download_model
+    os.chdir(get_model(repo, download_model))  # and then ".", because it cannot open C:/Users/Хамдам/...
+    model, beam = None, 5
+    if os.environ.get("WHISPER_DEVICE") == "cuda":
+        try:
+            model = on_card()
+        except (RuntimeError, ValueError) as e:
+            print("the NVIDIA card did not work, using the processor:", e, file=sys.stderr)
+    if not model:  # 8-bit weights and no beam search, which would double the time. Half of the threads keeps the computer usable.
+        model, beam = WhisperModel(".", device="cpu", compute_type="int8", cpu_threads=max(4, (os.cpu_count() or 4) // 2)), 1
+
+    def hear(audio, hint, temperature):
+        found, _ = model.transcribe(audio, language="ru", initial_prompt=hint, condition_on_previous_text=False,
+                                    temperature=temperature, beam_size=beam)
+        return [(s.start, s.end, s.text, s.no_speech_prob, s.avg_logprob) for s in found]
+    return hear
+
+
+def device():
+    """For the health check: what will Whisper run on?"""
+    if MAC:
+        import mlx.core as mx
+        mx.eval(mx.ones(4) + 1)
+        if "gpu" not in str(mx.default_device()):
+            sys.exit("MLX does not see the GPU")
+        return "on the GPU of this Mac"
+    import faster_whisper  # noqa: F401
+    return "on the NVIDIA card" if os.environ.get("WHISPER_DEVICE") == "cuda" else f"on the processor, {os.cpu_count()} threads"
 
 
 def emit(**obj):
@@ -113,25 +183,21 @@ def emit(**obj):
 
 
 class Transcriber:
-    def __init__(self, audio, model):
-        self.audio, self.model = audio, model
+    def __init__(self, audio, hear):
+        self.audio, self.hear = audio, hear  # hear(audio, hint, temperature) -> [(start, end, text, no speech, probability)]
 
     def once(self, a, b, hint, temperature):
-        import mlx_whisper
-        result = mlx_whisper.transcribe(
-            as_float(self.audio[int(a * RATE):int(b * RATE)]), path_or_hf_repo=self.model, language="ru", task="transcribe",
-            initial_prompt=hint, condition_on_previous_text=False, temperature=temperature, verbose=None)
-        out = []
-        for s in result["segments"]:
-            text = s["text"].strip()
-            if a + s["start"] >= b - 0.05:  # dated after the sound ends: invented
+        found, out = self.hear(as_float(self.audio[int(a * RATE):int(b * RATE)]), hint, temperature), []
+        for start, end, text, no_speech, probability in found:
+            text = text.strip()
+            if a + start >= b - 0.05:  # dated after the sound ends: invented
                 continue
             if not words(text) or CREDITS.search(text):
                 continue
-            if FILLER.match(text) and (s["no_speech_prob"] > 0.3 or len(result["segments"]) == 1):
+            if FILLER.match(text) and (no_speech > 0.3 or len(found) == 1):
                 continue
-            seg = {"t": round(min(a + s["start"], b), 2), "e": round(min(a + s["end"], b), 2), "x": text}
-            if s["avg_logprob"] < -0.9:
+            seg = {"t": round(min(a + start, b), 2), "e": round(min(a + end, b), 2), "x": text}
+            if probability < -0.9:
                 seg["low"] = 1
             out.append(seg)
         return out
@@ -167,7 +233,7 @@ def main():
     emit(duration=len(audio) / RATE, windows=windows)
     if req["done"] >= len(windows):
         return
-    t = Transcriber(audio, model_path(req["model"]))
+    t = Transcriber(audio, (load_mlx if MAC else load_faster_whisper)(req["model"]))
     previous = ""
     for i, (a, b) in enumerate(windows):
         if i < req["done"]:
@@ -178,4 +244,12 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--device"]:
+        print(device())
+    elif sys.argv[1:] in (["--download"], ["--try-card"]):  # for install.ps1
+        from faster_whisper import download_model
+        os.chdir(get_model(WHISPER["normal"], download_model))
+        if sys.argv[1] == "--try-card":
+            on_card()
+    else:
+        main()

@@ -7,7 +7,7 @@ import secrets
 import time
 
 from . import proc
-from .config import CLAUDE, EMPTY, HOME, REPORT_MODEL
+from .config import CLAUDE, EMPTY, HOME, REPORT_MODEL, WINDOWS
 
 SYSTEM = """You turn transcripts of Russian-language videos into precise, complete English reports.
 
@@ -40,9 +40,9 @@ def child_env():
     # Without these the CLI falls back to the subscription login.
     drop = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDECODE"}
     env = {k: v for k, v in os.environ.items() if k not in drop}
-    token = HOME / "claude-token"  # from "claude setup-token", only needed if launchd cannot use the normal login
+    token = HOME / "claude-token"  # from "claude setup-token", only needed if the background app cannot use the normal login
     if token.exists():
-        env["CLAUDE_CODE_OAUTH_TOKEN"] = token.read_text().strip()
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = token.read_text("utf-8-sig").strip()
     return env
 
 
@@ -80,7 +80,8 @@ def raise_for(result, reset, stderr):
         raise UsageLimit(text[:300] or "Claude usage limit reached", reset or (int(m.group(1)) if m else None))
     if re.search(r"not logged in|/login|authentication_error|OAuth token|invalid api key", text, re.I):
         print("claude login:", text[:300], flush=True)
-        raise LoginNeeded("Claude is not logged in. Open Terminal, run claude and type /login. "
+        terminal = "PowerShell" if WINDOWS else "Terminal"
+        raise LoginNeeded(f"Claude is not logged in. Open {terminal}, run claude and type /login. "
                           "Then press Try again now. Nothing that is finished is lost.")
     raise RuntimeError("claude -p failed: " + (text[:400] or "no output"))
 

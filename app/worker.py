@@ -3,13 +3,12 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import threading
 import time
 import traceback
 
 from . import db, frames, llm, pipeline, proc, speech, youtube
-from .config import MEDIA, WHISPER, hms
+from .config import MAC, MEDIA, PYTHON, WHISPER, WINDOWS, hms
 
 wake = threading.Event()
 
@@ -43,12 +42,12 @@ def loop():
 def work(task):
     job = db.one("select * from jobs where id=?", task["job_id"])
     ctx = pipeline.Ctx(job, task["id"])
-    awake = keep_awake()
 
     def finish(status, error="", **more):
         db.update("tasks", task["id"], status=status, error=error, finished_at=time.time(), **more)
 
     db.update("tasks", task["id"], status="running", error="", retry_at=None)
+    awake = keep_awake()
     try:
         if task["kind"] == "translate":
             pipeline.translate(ctx, db.get_step(job["id"], "transcript"))
@@ -74,13 +73,20 @@ def work(task):
         traceback.print_exc()
         finish("failed", str(e)[:600] or type(e).__name__)
     finally:
-        if awake:
-            awake.terminate()
+        awake()
 
 
 def keep_awake():
-    if shutil.which("caffeinate"):
-        return subprocess.Popen(["caffeinate", "-ims", "-w", str(os.getpid())])
+    """The computer does not go to sleep by itself until the returned function is called."""
+    if MAC:
+        return subprocess.Popen(["caffeinate", "-ims", "-w", str(os.getpid())]).terminate
+    if WINDOWS:
+        import ctypes
+        state = ctypes.windll.kernel32.SetThreadExecutionState  # counts for this thread, so call both from the same one
+        continuous, system_required = 0x80000000, 1
+        state(ctypes.c_uint(continuous | system_required))
+        return lambda: state(ctypes.c_uint(continuous))
+    return lambda: None
 
 
 def get_transcript(ctx):
@@ -130,7 +136,7 @@ def transcribe(ctx, audio, model):
             ctx.stage("Transcribing", f"{hms(ev['to'])} of {hms(total)}", min(ev["to"] / total, 1))
 
     request = json.dumps({"audio": str(audio), "model": model, "windows": state.get("windows"), "done": done})
-    code, _, err = proc.run(ctx.id, [sys.executable, "-m", "app.speech"], input=request, on_line=line)
+    code, _, err = proc.run(ctx.id, [PYTHON, "-m", "app.speech"], input=request, on_line=line)
     if code:
         raise RuntimeError("Transcription failed: " + (err.strip().splitlines() or ["no output"])[-1][:400])
     if not ctx.job["duration"]:

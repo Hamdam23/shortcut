@@ -1,11 +1,10 @@
 """Everything that talks to YouTube, always through yt-dlp."""
 import json
 import re
-import sys
 import time
 
 from . import proc
-from .config import HOME
+from .config import HOME, PYTHON, YTDLP
 
 STAMP = HOME / "ytdlp-updated"
 
@@ -16,7 +15,7 @@ class NeedsFile(Exception):
 
 REFUSALS = [
     (r"confirm you.?re not a bot|Sign in to confirm that|LOGIN_REQUIRED",
-     "YouTube asked this Mac to sign in to prove it is not a bot."),
+     "YouTube asked this computer to sign in to prove it is not a bot."),
     (r"confirm your age|age.restricted", "This video is age-restricted, so YouTube wants a sign-in."),
     (r"Private video|video is private", "This video is private."),
     (r"members.only|Join this channel", "This video is for channel members only."),
@@ -53,7 +52,7 @@ def update(job_id, force=False):
     if not force and STAMP.exists() and time.time() - STAMP.stat().st_mtime < 86400:
         return
     try:
-        code, _, err = proc.run(job_id, [sys.executable, "-m", "pip", "install", "-qU", "yt-dlp[default]"], timeout=300)
+        code, _, err = proc.run(job_id, [PYTHON, "-m", "pip", "install", "-qU", YTDLP], timeout=300)
         if code == 0:
             STAMP.touch()
         else:
@@ -63,7 +62,7 @@ def update(job_id, force=False):
 
 
 def ytdlp(job_id, *args, on_line=None, timeout=7200):
-    cmd = [sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-playlist", *args]
+    cmd = [PYTHON, "-m", "yt_dlp", "--ignore-config", "--no-playlist", *args]
     code, out, err = proc.run(job_id, cmd, on_line=on_line, timeout=timeout)
     if code:
         e = explain(err)

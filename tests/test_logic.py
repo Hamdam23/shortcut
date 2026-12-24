@@ -1,6 +1,5 @@
 import sys
 import time
-import types
 
 import numpy as np
 import pytest
@@ -96,14 +95,12 @@ def test_redo_ladder():
     assert t.window(28, 56, "что такое volatile")[1] == 1
 
 
-def test_lines_after_the_sound_ends_are_dropped(monkeypatch):
-    def seg(start, end, text):
-        return {"start": start, "end": end, "text": text, "no_speech_prob": 0.0, "avg_logprob": -0.2}
+def test_lines_after_the_sound_ends_are_dropped():
+    def hear(audio, hint, temperature):
+        assert len(audio) == 10 * speech.RATE and audio.dtype == np.float32
+        return [(0, 9, "Что такое volatile?", 0, -0.2), (9, 29, " Это про видимость.", 0, -0.2), (10, 12, "Этого никто не говорил.", 0, -0.2)]
 
-    fake = types.SimpleNamespace(transcribe=lambda *a, **k: {"segments": [
-        seg(0, 9, "Что такое volatile?"), seg(9, 29, "Это про видимость."), seg(10, 12, "Этого никто не говорил.")]})
-    monkeypatch.setitem(sys.modules, "mlx_whisper", fake)
-    segs = speech.Transcriber(np.zeros(20 * speech.RATE, np.int16), "x").once(5, 15, None, 0)
+    segs = speech.Transcriber(np.zeros(20 * speech.RATE, np.int16), hear).once(5, 15, None, 0)
     assert [(s["t"], s["e"]) for s in segs] == [(5, 14), (14, 15)]
 
 

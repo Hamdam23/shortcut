@@ -1,13 +1,14 @@
+import os
 import socket
+import sys
 
-import uvicorn
-
-from .config import PORT_FILE
+from .config import HOME, PORT_FILE, WINDOWS
 
 
 def free(port):
     with socket.socket() as s:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if not WINDOWS:  # there this option would allow a port that is in use
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind(("127.0.0.1", port))
         except OSError:
@@ -25,7 +26,30 @@ def choose():
     return port
 
 
+def only_one():
+    """A Mac starts the app once by itself. On Windows two icons can start it, and two would work on the same queue."""
+    import msvcrt
+    lock = open(HOME / "running", "w")
+    try:
+        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        sys.exit()
+    return lock
+
+
+def log_to_file():
+    """On a Mac the system does this."""
+    (HOME / "logs").mkdir(exist_ok=True)
+    sys.stdout = sys.stderr = open(HOME / "logs" / "server.log", "a", encoding="utf-8", buffering=1)
+
+
 if __name__ == "__main__":
+    if WINDOWS:
+        if "--log" in sys.argv:
+            log_to_file()
+        lock = only_one()
+        (HOME / "pid").write_text(str(os.getpid()))
+    import uvicorn
     port = choose()
     print(f"Video Report on http://127.0.0.1:{port}", flush=True)
     uvicorn.run("app.server:app", host="127.0.0.1", port=port, log_level="warning", timeout_graceful_shutdown=3)
