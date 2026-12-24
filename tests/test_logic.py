@@ -1,9 +1,12 @@
+import sys
 import time
+import types
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from app import auth, db, frames, llm, pipeline, proc, render, server, speech, worker, youtube
+from app import db, frames, llm, pipeline, proc, render, server, speech, worker, youtube
 from app.config import hms, parse_hms
 
 
@@ -46,7 +49,7 @@ def test_refusals():
     assert isinstance(e, youtube.NeedsFile) and "file instead" in str(e)
     assert isinstance(youtube.explain("ERROR: Private video"), youtube.NeedsFile)
     assert isinstance(youtube.explain("ERROR: nsig extraction failed"), RuntimeError)
-    assert "could not reach YouTube" in str(youtube.explain("ERROR: Unable to download API page: Failed to resolve 'www.youtube.com'"))
+    assert "could not be reached" in str(youtube.explain("ERROR: Unable to download API page: Failed to resolve 'www.youtube.com'"))
 
 
 # ---------- speech ----------
@@ -93,6 +96,17 @@ def test_redo_ladder():
     assert t.window(28, 56, "что такое volatile")[1] == 1
 
 
+def test_lines_after_the_sound_ends_are_dropped(monkeypatch):
+    def seg(start, end, text):
+        return {"start": start, "end": end, "text": text, "no_speech_prob": 0.0, "avg_logprob": -0.2}
+
+    fake = types.SimpleNamespace(transcribe=lambda *a, **k: {"segments": [
+        seg(0, 9, "Что такое volatile?"), seg(9, 29, "Это про видимость."), seg(10, 12, "Этого никто не говорил.")]})
+    monkeypatch.setitem(sys.modules, "mlx_whisper", fake)
+    segs = speech.Transcriber(np.zeros(20 * speech.RATE, np.int16), "x").once(5, 15, None, 0)
+    assert [(s["t"], s["e"]) for s in segs] == [(5, 14), (14, 15)]
+
+
 # ---------- transcript ----------
 
 def fake_lines(minutes):
@@ -137,7 +151,7 @@ def test_limits_and_login():
 
 def test_no_api_key_and_no_tools(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-x")
-    assert "ANTHROPIC_API_KEY" not in llm.child_env() and "APP_PASSWORD" not in llm.child_env()
+    assert "ANTHROPIC_API_KEY" not in llm.child_env()
     cmd = llm.command({})
     assert cmd[cmd.index("--tools") + 1] == ""
 
@@ -208,18 +222,11 @@ def test_screen_ranges_are_shared():
 # ---------- server ----------
 
 @pytest.fixture
-def visitor(monkeypatch):
+def client(monkeypatch):
     monkeypatch.setattr(worker, "start", lambda: None)
     monkeypatch.setattr(proc, "stop_all", lambda: None)
-    auth._wrong.clear()
-    with TestClient(server.app, base_url="https://report.example.com") as c:
+    with TestClient(server.app, base_url="http://127.0.0.1:8765") as c:
         yield c
-
-
-@pytest.fixture
-def client(visitor):
-    assert visitor.post("/api/login", json={"password": "test-password-123"}).status_code == 200
-    return visitor
 
 
 def test_api(client):
@@ -234,34 +241,9 @@ def test_api(client):
     assert client.get("/").status_code == 200
 
 
-def test_nothing_works_without_the_password(visitor):
-    assert visitor.get("/").status_code == 200  # only the empty page and its icon
-    for route in server.app.routes:
-        for method in getattr(route, "methods", None) or []:
-            if route.path not in server.PUBLIC and not route.path.startswith("/icon"):
-                assert visitor.request(method, route.path.replace("{job_id}", "x")).status_code == 401, route.path
-    assert visitor.get("/api/jobs", headers={"cookie": "session=9999999999.abc"}).status_code == 401
-    assert visitor.get("/api/jobs", headers={"authorization": "Bearer test-password-123"}).status_code == 200
-
-
-def test_login_cookie_and_logout(client):
-    cookie = client.post("/api/login", json={"password": "test-password-123"}).headers["set-cookie"].lower()
-    assert "httponly" in cookie and "secure" in cookie and "samesite=lax" in cookie
-    assert client.get("/api/jobs").status_code == 200
-    client.post("/api/logout")
-    assert client.get("/api/jobs").status_code == 401
-
-
-def test_guessing_is_stopped(visitor):
-    codes = [visitor.post("/api/login", json={"password": f"guess{i}"}).status_code for i in range(12)]
-    assert codes == [401] * 10 + [429] * 2
-    assert visitor.post("/api/login", json={"password": "test-password-123"}).status_code == 429
-    assert visitor.get("/api/jobs", headers={"authorization": "Bearer x"}).status_code == 429
-
-
 def test_other_websites_are_blocked(client):
+    assert client.get("/api/jobs", headers={"host": "evil.com"}).status_code == 403
     assert client.post("/api/jobs", json={"url": "x"}, headers={"origin": "https://evil.com"}).status_code == 403
-    assert client.post("/api/jobs", json={"url": "x"}, headers={"origin": "https://report.example.com"}).status_code == 400
 
 
 def test_delete_stops_a_running_job():

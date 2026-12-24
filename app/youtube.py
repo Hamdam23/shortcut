@@ -16,7 +16,7 @@ class NeedsFile(Exception):
 
 REFUSALS = [
     (r"confirm you.?re not a bot|Sign in to confirm that|LOGIN_REQUIRED",
-     "YouTube asked this server to sign in to prove it is not a bot. It often does that to servers in data centres."),
+     "YouTube asked this Mac to sign in to prove it is not a bot."),
     (r"confirm your age|age.restricted", "This video is age-restricted, so YouTube wants a sign-in."),
     (r"Private video|video is private", "This video is private."),
     (r"members.only|Join this channel", "This video is for channel members only."),
@@ -43,7 +43,7 @@ def explain(stderr):
         if re.search(pattern, text, re.I):
             return NeedsFile(message + " I did not try to get around it. Drop in an audio or video file instead.")
     if re.search(r"Failed to resolve|Unable to connect|Connection (refused|reset)|timed out|Network is unreachable", text, re.I):
-        return RuntimeError("The server could not reach YouTube. Check its internet connection and try again.")
+        return RuntimeError("YouTube could not be reached. Check your internet connection and try again.")
     last = (errors or stderr.strip().splitlines() or ["unknown error"])[-1]
     return RuntimeError("yt-dlp failed: " + last[:250])
 
@@ -53,7 +53,7 @@ def update(job_id, force=False):
     if not force and STAMP.exists() and time.time() - STAMP.stat().st_mtime < 86400:
         return
     try:
-        code, _, err = proc.run(job_id, [sys.executable, "-m", "pip", "install", "-qU", "yt-dlp[default,deno]"], timeout=300)
+        code, _, err = proc.run(job_id, [sys.executable, "-m", "pip", "install", "-qU", "yt-dlp[default]"], timeout=300)
         if code == 0:
             STAMP.touch()
         else:

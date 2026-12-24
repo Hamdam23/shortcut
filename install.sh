@@ -1,162 +1,114 @@
 #!/bin/bash
-# Installs or updates Video Report on an Ubuntu or Debian server. Safe to run again.
-#   sudo ./install.sh report.example.com   with your own domain (point its DNS to this server first)
-#   sudo ./install.sh                      without a domain: uses <server ip>.sslip.io
-#   sudo ./install.sh login                log in to Claude again
+# Installs or updates Video Report on this Mac. Safe to run again.
 set -euo pipefail
-cd "$(dirname "$(readlink -f "$0")")"
+cd "$(dirname "$0")"
 
-NAME=video-report
-ROOT=/opt/$NAME
-SETTINGS=/etc/$NAME.env
-APP_PATH="$ROOT/venv/bin:$ROOT/.local/bin:/usr/local/bin:/usr/bin:/bin"
-CLAUDE="$ROOT/.local/bin/claude"
+LABEL=local.video-report
+ROOT="$HOME/.video-report"   # not in Documents or Desktop: macOS hides those from LaunchAgents
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+DOMAIN="gui/$(id -u)"
 step() { printf '\n== %s\n' "$*"; }
 die() { printf '\n%s\n' "$*" >&2; exit 1; }
-setting() { sed -n "s/^$1=//p" "$SETTINGS" 2>/dev/null | tail -1; }
-as_app() { (cd "$ROOT" && runuser -u "$NAME" -- env -i HOME="$ROOT" PATH="$APP_PATH" LANG=C.UTF-8 TERM="${TERM:-dumb}" \
-  ${HTTPS_PROXY:+HTTPS_PROXY="$HTTPS_PROXY"} "$@"); }
-logged_in() { [[ "$(as_app "$CLAUDE" auth status 2>/dev/null)" =~ \"loggedIn\":\ *true ]]; }
 
-[ "$(id -u)" = 0 ] || die "Run it with sudo."
-command -v apt-get >/dev/null || die "This installer knows Ubuntu and Debian only."
+[ "$(uname -sm)" = "Darwin arm64" ] || die "This needs a Mac with Apple silicon."
 
-if [ "${1:-}" = login ]; then
-  as_app "$CLAUDE" auth login --claudeai
-  logged_in && echo "Logged in." && exit 0
-  die "Still not logged in."
+step "System tools (Homebrew)"
+if [ ! -x /opt/homebrew/bin/brew ]; then
+  echo "Homebrew is missing. Its installer asks for your Mac password."
+  /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 fi
-
-memory=$(awk '/MemTotal|SwapTotal/ {s += $2} END {print int(s / 1024)}' /proc/meminfo)
-mkdir -p "$ROOT"
-[ "$(df -Pm "$ROOT" | awk 'NR == 2 {print $4}')" -gt 6000 ] || die "At least 6 GB of free disk space is needed."
-[ "$memory" -gt 3500 ] || echo "Warning: only $memory MB of memory and swap. Whisper and Claude together need about 4 GB."
-
-step "System packages"
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -q >/dev/null
-apt-get install -y -q ffmpeg curl ca-certificates iproute2 python3 >/dev/null
-id "$NAME" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$ROOT" --shell /usr/sbin/nologin "$NAME"
-
-step "Python packages"   # uv downloads a newer Python if the system one is too old for yt-dlp
-UV="$(command -v uv || echo "$ROOT/bin/uv")"
-[ -x "$UV" ] || curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$ROOT/bin" sh
-export UV_PYTHON_INSTALL_DIR="$ROOT/python" UV_LINK_MODE=copy
-[ -x "$ROOT/venv/bin/python" ] || "$UV" venv -q --seed --clear --python ">=3.11" "$ROOT/venv"
-"$UV" pip install -q -U --python "$ROOT/venv/bin/python" -r requirements.txt
-rm -rf "$ROOT/app"
-cp -R app "$ROOT/app"
-chown -R "$NAME:$NAME" "$ROOT"
-chmod 750 "$ROOT"
+eval "$(/opt/homebrew/bin/brew shellenv)"
+for formula in ffmpeg deno python@3.12; do   # deno: yt-dlp needs a JavaScript runtime for YouTube
+  brew list --formula "$formula" >/dev/null 2>&1 || brew install "$formula"
+done
 
 step "Claude Code"
-[ -x "$CLAUDE" ] || as_app bash -c 'curl -fsSL https://claude.ai/install.sh | bash'
-help="$(as_app "$CLAUDE" --help)"
-for flag in --tools --json-schema --setting-sources --strict-mcp-config --no-session-persistence --disable-slash-commands --effort --system-prompt; do
-  case "$help" in *"$flag"*) ;; *) die "This Claude Code has no $flag. Update it and start again." ;; esac
+CLAUDE=""
+for candidate in "$(/bin/zsh -lic 'whence -p claude' 2>/dev/null </dev/null | tail -1)" \
+                 "$HOME/.local/bin/claude" "$HOME/.claude/local/claude" /opt/homebrew/bin/claude; do
+  if [ -n "$candidate" ] && [ -x "$candidate" ]; then CLAUDE="$candidate"; break; fi
 done
-if logged_in; then
-  echo "Logged in."
-elif [ -t 0 ]; then
-  echo "Log in with your Claude subscription: open the link on any device and paste the code here."
-  as_app "$CLAUDE" auth login --claudeai || true
-else
-  echo "Not logged in yet. Run: sudo ./install.sh login"
-fi
+[ -n "$CLAUDE" ] || die "I could not find the claude command."
+HELP="$("$CLAUDE" --help)"
+for flag in --tools --json-schema --setting-sources --strict-mcp-config --no-session-persistence --disable-slash-commands --effort --system-prompt; do
+  case "$HELP" in *"$flag"*) ;; *) die "Your Claude Code has no $flag. Run: claude update   and start this again." ;; esac
+done
+echo "$CLAUDE ($("$CLAUDE" --version))"
+NODE="$(/bin/zsh -lic 'whence -p node' 2>/dev/null </dev/null | tail -1 || true)"   # only matters if claude came from npm
+
+step "App and Python packages"
+mkdir -p "$ROOT/logs" "$HOME/Library/LaunchAgents" "$HOME/Applications"
+[ -x "$ROOT/venv/bin/python" ] || "$(brew --prefix python@3.12)/bin/python3.12" -m venv "$ROOT/venv"
+"$ROOT/venv/bin/python" -m pip install -q -U pip
+"$ROOT/venv/bin/python" -m pip install -q -U -r requirements.txt
+launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+rm -rf "$ROOT/app"
+cp -R app "$ROOT/app"
+cp open.sh "$ROOT/open.sh"
 
 step "Whisper model (1.6 GB, only the first time)"
-as_app "$ROOT/venv/bin/python" -c '
-import os, sys
-from faster_whisper import download_model
-name = sys.argv[1] or "large-v3-turbo"
-print(name if os.path.isdir(name) else download_model(name))' "$(setting WHISPER_MODEL)"
+(cd "$ROOT" && venv/bin/python -c '
+from app.config import WHISPER
+from huggingface_hub import snapshot_download
+print(snapshot_download(WHISPER["normal"]))')
 
-step "Service"
-port="$(setting PORT)"
-if [ -z "$port" ]; then
-  for port in $(seq 8765 8799); do [ -n "$(ss -ltnH "sport = :$port")" ] || break; done
-fi
-password="$(setting APP_PASSWORD)"
-[ -n "$password" ] || password="$("$ROOT/venv/bin/python" -c 'import secrets; print(secrets.token_urlsafe(15))')"
-domain="${1:-$(setting DOMAIN)}"
-if [ -z "$domain" ]; then
-  ip="$(curl -4fsS --max-time 10 https://api.ipify.org || hostname -I | awk '{print $1}')"
-  domain="${ip//./-}.sslip.io"
-fi
-[[ "$domain" =~ ^[A-Za-z0-9.-]+$ ]] || die "This is not a domain name: $domain"
-umask 077
-{
-  echo "APP_PASSWORD=$password"
-  echo "PORT=$port"
-  echo "DOMAIN=$domain"
-  echo "REPORT_MODEL=$(setting REPORT_MODEL | grep . || echo sonnet)"
-  echo "WHISPER_MODEL=$(setting WHISPER_MODEL)"
-} > "$SETTINGS.new"
-mv "$SETTINGS.new" "$SETTINGS"
-umask 022
-cat > /etc/systemd/system/$NAME.service <<UNIT
-[Unit]
-Description=Video Report
-After=network-online.target
-Wants=network-online.target
+step "LaunchAgent"
+LABEL="$LABEL" ROOT="$ROOT" CLAUDE="$CLAUDE" NODE="$NODE" MODEL="${REPORT_MODEL:-sonnet}" \
+"$ROOT/venv/bin/python" - "$PLIST" <<'PY'
+import os, plistlib, sys
+e, home = os.environ, os.environ["HOME"]
+dirs = [os.path.dirname(e["CLAUDE"]), "/opt/homebrew/bin", os.path.dirname(e["NODE"]), "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+plistlib.dump({
+    "Label": e["LABEL"],
+    "ProgramArguments": [e["ROOT"] + "/venv/bin/python", "-m", "app"],
+    "WorkingDirectory": e["ROOT"],
+    "RunAtLoad": True,
+    "KeepAlive": True,
+    "ThrottleInterval": 5,
+    "ProcessType": "Interactive",  # otherwise macOS slows it down as a background job
+    "StandardOutPath": e["ROOT"] + "/logs/server.log",
+    "StandardErrorPath": e["ROOT"] + "/logs/server.log",
+    "EnvironmentVariables": {"PATH": ":".join(dict.fromkeys(d for d in dirs if d)), "HOME": home, "USER": e.get("USER", ""),
+                             "LANG": "en_US.UTF-8", "PYTHONUNBUFFERED": "1", "CLAUDE_BIN": e["CLAUDE"], "REPORT_MODEL": e["MODEL"]},
+}, open(sys.argv[1], "wb"))
+PY
+plutil -lint -s "$PLIST"
+launchctl enable "$DOMAIN/$LABEL"
+for _ in $(seq 20); do   # right after a bootout this can fail for a moment
+  launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null && break
+  sleep 1
+done
+URL=""
+for _ in $(seq 60); do
+  URL="http://127.0.0.1:$(cat "$ROOT/port" 2>/dev/null || echo 0)"
+  curl -fs -o /dev/null "$URL/" && break
+  URL=""; sleep 1
+done
+[ -n "$URL" ] || die "The server did not start. Look at $ROOT/logs/server.log"
 
-[Service]
-User=$NAME
-WorkingDirectory=$ROOT
-EnvironmentFile=$SETTINGS
-Environment=HOME=$ROOT VIDEO_REPORT_HOME=$ROOT CLAUDE_BIN=$CLAUDE PYTHONUNBUFFERED=1 LANG=C.UTF-8
-Environment=PATH=$APP_PATH
-ExecStart=$ROOT/venv/bin/python -m app
-Restart=always
-RestartSec=5
-TimeoutStopSec=20
-Nice=10
-NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectHome=yes
-ProtectSystem=strict
-ReadWritePaths=$ROOT
+step "Dock app"
+APP="$HOME/Applications/Video Report.app"
+rm -rf "$APP"
+osacompile -o "$APP" -e "do shell script \"/bin/bash \" & quoted form of \"$ROOT/open.sh\""
+{ # the icon is only decoration, so a problem here does not stop the installation
+  cp icon.icns "$APP/Contents/Resources/applet.icns"
+  rm -f "$APP/Contents/Resources/Assets.car"
+  plutil -remove CFBundleIconName "$APP/Contents/Info.plist"
+  codesign --force --sign - "$APP"
+  touch "$APP"
+} >/dev/null 2>&1 || true
 
-[Install]
-WantedBy=multi-user.target
-UNIT
-systemctl daemon-reload
-systemctl enable -q "$NAME"
-systemctl restart "$NAME"
-for _ in $(seq 60); do curl -fs -o /dev/null "http://127.0.0.1:$port/" && break; sleep 1; done
-curl -fs -o /dev/null "http://127.0.0.1:$port/" || die "The service did not start. Look at: journalctl -u $NAME -n 50"
-
-step "HTTPS"
-other="$(ss -ltnpH '( sport = :80 or sport = :443 )' | grep -v '"caddy"' || true)"
-if [ -n "$other" ]; then
-  cat <<NOTE
-Another web server already uses port 80 or 443, so I did not touch it. Add this site to it, with a certificate:
-  nginx:  server_name $domain;  client_max_body_size 0;
-          location / { proxy_pass http://127.0.0.1:$port; proxy_request_buffering off; proxy_set_header Host \$host;
-                       proxy_set_header X-Forwarded-For \$remote_addr; proxy_set_header X-Forwarded-Proto \$scheme; }
-NOTE
-else
-  command -v caddy >/dev/null || apt-get install -y -q caddy >/dev/null
-  printf '%s {\n\tencode gzip\n\treverse_proxy 127.0.0.1:%s\n}\n' "$domain" "$port" > /etc/caddy/$NAME.caddy
-  touch /etc/caddy/Caddyfile
-  grep -q "^import $NAME.caddy" /etc/caddy/Caddyfile || printf '\nimport %s.caddy\n' "$NAME" >> /etc/caddy/Caddyfile
-  caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 || die "Caddy does not accept /etc/caddy/Caddyfile."
-  systemctl enable -q caddy
-  systemctl reload-or-restart caddy
-  if command -v ufw >/dev/null && [[ "$(ufw status)" == *"Status: active"* ]]; then
-    ufw allow 80,443/tcp >/dev/null && echo "Opened ports 80 and 443 in the firewall (ufw)."
-  fi
-fi
-
-step "Check from inside the service"
-result=0
-curl -fsS --max-time 200 -H "Authorization: Bearer $password" "http://127.0.0.1:$port/api/health?deep=1" | "$ROOT/venv/bin/python" -c '
+step "Check from inside the LaunchAgent"
+curl -fs --max-time 200 "$URL/api/health?deep=1" | "$ROOT/venv/bin/python" -c '
 import json, sys
 r = json.load(sys.stdin)
 for name, c in r["checks"].items():
     print("  ok  " if c["ok"] else " FAIL ", name + ":", c["info"])
-sys.exit(not r["ok"])' || result=1
+if not r["checks"]["claude login"]["ok"]:
+    print("""
+The login could not be used from the background service. Do this once:
+  claude setup-token
+and save the token it prints in ~/.video-report/claude-token, then run ./install.sh again.""")
+sys.exit(not r["ok"])' || die "Something above needs fixing."
 
-printf '\nAddress:  https://%s\nPassword: %s   (change it in %s, then: systemctl restart %s)\n' "$domain" "$password" "$SETTINGS" "$NAME"
-echo "If the address does not open, allow ports 80 and 443 in your provider's firewall."
-[ "$result" = 0 ] || die "One of the checks above failed and needs fixing first."
+printf '\nReady: %s\nThe app is in %s. Drag it to the Dock.\n' "$URL" "$HOME/Applications"

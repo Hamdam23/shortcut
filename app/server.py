@@ -11,8 +11,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from . import auth, db, llm, pipeline, proc, render, worker, youtube
-from .config import CLAUDE, DATA, hms
+from . import db, llm, pipeline, proc, render, worker, youtube
+from .config import CLAUDE, hms
 
 
 @asynccontextmanager
@@ -25,53 +25,16 @@ async def lifespan(_):
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
-PUBLIC = {"/", "/api/login", "/manifest.json", "/icon.svg", "/icon.png"}
-
-
 @app.middleware("http")
-async def guard(request: Request, call_next):
-    """Everything needs the login, and other websites open in the browser cannot use it."""
-    origin, path = request.headers.get("origin"), request.url.path
-    if origin and origin.split("://", 1)[-1] != request.headers.get("host"):
+async def only_this_page(request: Request, call_next):
+    """There is no login, so other websites open in the browser must not be able to use this server."""
+    host = request.headers.get("host", "").rsplit(":", 1)[0]
+    origin = request.headers.get("origin")
+    if host not in ("127.0.0.1", "localhost") or (origin and origin != f"http://{request.headers['host']}"):
         return JSONResponse({"detail": "Not allowed"}, 403)
-    if path not in PUBLIC:
-        address, bearer = request.client.host, request.headers.get("authorization", "").removeprefix("Bearer ")
-        if auth.blocked(address) and bearer:
-            return JSONResponse({"detail": TOO_MANY}, 429)
-        if not auth.valid_session(request.cookies.get("session")) and not (bearer and auth.right_password(address, bearer)):
-            return JSONResponse({"detail": "Please log in."}, 401)
     response = await call_next(request)
-    response.headers["Content-Security-Policy"] = (
-        "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; "
-        "connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    return response
-
-
-TOO_MANY = "Too many wrong passwords. Try again in 15 minutes."
-
-
-class Login(BaseModel):
-    password: str
-
-
-@app.post("/api/login")
-def login(data: Login, request: Request):
-    if auth.blocked(request.client.host):
-        raise HTTPException(429, TOO_MANY)
-    if not auth.right_password(request.client.host, data.password):
-        raise HTTPException(401, "Wrong password.")
-    response = JSONResponse({"ok": True})
-    response.set_cookie("session", auth.new_session(), max_age=auth.DAYS * 86400, httponly=True, samesite="lax",
-                        secure=request.url.scheme == "https")
-    return response
-
-
-@app.post("/api/logout")
-def logout():
-    response = JSONResponse({"ok": True})
-    response.delete_cookie("session")
+    response.headers["Content-Security-Policy"] = ("default-src 'none'; script-src 'self' 'unsafe-inline'; "
+                                                   "style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'")
     return response
 
 
@@ -97,23 +60,6 @@ def view(job):
 @app.get("/")
 def page():
     return FileResponse(Path(__file__).with_name("index.html"), headers={"Cache-Control": "no-cache"})
-
-
-@app.get("/manifest.json")
-def manifest():
-    """Lets phones and computers install the page like an app."""
-    return JSONResponse({"name": "Video Report", "short_name": "Report", "start_url": "/", "display": "standalone",
-                         "background_color": "#14171c", "theme_color": "#14171c",
-                         "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"},
-                                   {"src": "/icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}]},
-                        media_type="application/manifest+json")
-
-
-@app.get("/icon.{kind}")
-def icon(kind: str):
-    if kind not in ("svg", "png"):
-        raise HTTPException(404)
-    return FileResponse(Path(__file__).with_name(f"icon.{kind}"))
 
 
 @app.get("/api/jobs")
@@ -161,9 +107,6 @@ async def upload(job_id: str, name: str, request: Request):
     task = db.one("select status from tasks where job_id=? and kind='report'", job_id)
     if task["status"] not in ("needs_file", "failed"):
         raise HTTPException(409, "This job does not need a file.")
-    size = int(request.headers.get("content-length") or 0)
-    if size + 2e9 > shutil.disk_usage(DATA).free:
-        raise HTTPException(507, "The server does not have enough free disk space for this file.")
     suffix = re.sub(r"[^a-z0-9.]", "", Path(name).suffix.lower())[:6] or ".bin"
     path = worker.folder(job_id) / f"upload{suffix}"
     with open(path, "wb") as f:
@@ -228,22 +171,21 @@ def download(job_id: str):
 
 @app.get("/api/health")
 def health(deep: bool = False):
-    """What the service itself can really reach. That is not the same as what works in a terminal."""
+    """What this process can really reach. From launchd that is not the same as from a terminal."""
     def version(*cmd):
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
             text = (r.stdout or r.stderr).strip().splitlines()
-            return {"ok": r.returncode == 0, "info": text[0][:120] if text else ""}
+            return {"ok": r.returncode == 0, "info": text[0][:120] if text else "", "path": shutil.which(cmd[0]) or cmd[0]}
         except (OSError, subprocess.TimeoutExpired) as e:
             return {"ok": False, "info": str(e)[:200]}
 
-    free = shutil.disk_usage(DATA).free / 1e9
     out = {"claude": version(CLAUDE, "--version"), "yt-dlp": version(sys.executable, "-m", "yt_dlp", "--version"),
            "ffmpeg": version("ffmpeg", "-version"), "ffprobe": version("ffprobe", "-version"), "deno": version("deno", "--version"),
-           "whisper": version(sys.executable, "-c", "import faster_whisper, ctranslate2 as c, os; print('faster-whisper', "
-                              "faster_whisper.__version__, 'on', 'GPU' if c.get_cuda_device_count() else f'{os.cpu_count()} CPU cores')"),
-           "disk": {"ok": free > 3, "info": f"{free:.0f} GB free"}}
+           "caffeinate": {"ok": bool(shutil.which("caffeinate")), "info": shutil.which("caffeinate") or "missing"}}
     if deep:
+        out["gpu"] = version(sys.executable, "-c", "import mlx.core as mx, sys; mx.eval(mx.ones(4) + 1); d = str(mx.default_device()); "
+                             "print(d); sys.exit('gpu' not in d)")
         try:
             began = time.time()
             r = llm.self_test()

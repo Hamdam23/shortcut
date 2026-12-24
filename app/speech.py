@@ -1,6 +1,6 @@
-"""Speech to text with faster-whisper. Runs as its own process, so its memory is freed afterwards.
+"""Speech to text with mlx-whisper. Runs as its own process, so the GPU memory is freed afterwards.
 
-stdin:  {"audio": path, "model": name, "windows": null or [[from, to], ...], "done": number already transcribed}
+stdin:  {"audio": path, "model": repo, "windows": null or [[from, to], ...], "done": number already transcribed}
 stdout: one JSON object per line
 """
 import json
@@ -86,29 +86,26 @@ def as_float(audio):
 
 def find_speech(audio):
     """Where people speak, found ten minutes at a time to keep the memory use low."""
-    from faster_whisper.vad import VadOptions, get_speech_timestamps
-    options = VadOptions(threshold=0.35, min_silence_duration_ms=400, speech_pad_ms=200, max_speech_duration_s=WINDOW - 1)
-    out, block = [], 600 * RATE
+    import torch
+    from silero_vad import get_speech_timestamps, load_silero_vad
+    vad, out, block = load_silero_vad(onnx=True), [], 600 * RATE
     for start in range(0, len(audio), block):
-        for s in get_speech_timestamps(as_float(audio[start:start + block]), options):
+        for s in get_speech_timestamps(torch.from_numpy(as_float(audio[start:start + block])), vad, sampling_rate=RATE,
+                                       threshold=0.35, min_silence_duration_ms=400, speech_pad_ms=200,
+                                       max_speech_duration_s=WINDOW - 1):
             out.append([round((start + s["start"]) / RATE, 2), round((start + s["end"]) / RATE, 2)])
     return out
 
 
-def load_model(name):
-    import ctranslate2
-    from faster_whisper import WhisperModel, download_model
-    path = name
-    if not os.path.isdir(name):
-        try:
-            path = download_model(name, local_files_only=True)
-        except Exception:
-            emit(note="Downloading the Whisper model (first time only)")
-            path = download_model(name)
-    if ctranslate2.get_cuda_device_count():
-        return WhisperModel(path, device="cuda", compute_type="float16"), 5
-    # Without a GPU: 8-bit weights on all cores, and no beam search, which would double the decoding time.
-    return WhisperModel(path, device="cpu", compute_type="int8", cpu_threads=os.cpu_count()), 1
+def model_path(repo):
+    if os.path.isdir(repo):
+        return repo
+    from huggingface_hub import snapshot_download
+    try:
+        return snapshot_download(repo, local_files_only=True)
+    except Exception:
+        emit(note="Downloading the Whisper model (first time only)")
+        return snapshot_download(repo)
 
 
 def emit(**obj):
@@ -116,24 +113,25 @@ def emit(**obj):
 
 
 class Transcriber:
-    def __init__(self, audio, model, beam):
-        self.audio, self.model, self.beam = audio, model, beam
+    def __init__(self, audio, model):
+        self.audio, self.model = audio, model
 
     def once(self, a, b, hint, temperature):
-        found, _ = self.model.transcribe(
-            as_float(self.audio[int(a * RATE):int(b * RATE)]), language="ru", initial_prompt=hint,
-            condition_on_previous_text=False, temperature=temperature, beam_size=self.beam)
-        found, out = list(found), []
-        for s in found:
-            text = s.text.strip()
-            if a + s.start >= b - 0.05:  # dated after the sound ends: invented
+        import mlx_whisper
+        result = mlx_whisper.transcribe(
+            as_float(self.audio[int(a * RATE):int(b * RATE)]), path_or_hf_repo=self.model, language="ru", task="transcribe",
+            initial_prompt=hint, condition_on_previous_text=False, temperature=temperature, verbose=None)
+        out = []
+        for s in result["segments"]:
+            text = s["text"].strip()
+            if a + s["start"] >= b - 0.05:  # dated after the sound ends: invented
                 continue
             if not words(text) or CREDITS.search(text):
                 continue
-            if FILLER.match(text) and (s.no_speech_prob > 0.3 or len(found) == 1):
+            if FILLER.match(text) and (s["no_speech_prob"] > 0.3 or len(result["segments"]) == 1):
                 continue
-            seg = {"t": round(min(a + s.start, b), 2), "e": round(min(a + s.end, b), 2), "x": text}
-            if s.avg_logprob < -0.9:
+            seg = {"t": round(min(a + s["start"], b), 2), "e": round(min(a + s["end"], b), 2), "x": text}
+            if s["avg_logprob"] < -0.9:
                 seg["low"] = 1
             out.append(seg)
         return out
@@ -169,7 +167,7 @@ def main():
     emit(duration=len(audio) / RATE, windows=windows)
     if req["done"] >= len(windows):
         return
-    t = Transcriber(audio, *load_model(req["model"]))
+    t = Transcriber(audio, model_path(req["model"]))
     previous = ""
     for i, (a, b) in enumerate(windows):
         if i < req["done"]:
