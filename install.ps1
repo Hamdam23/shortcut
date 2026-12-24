@@ -12,9 +12,18 @@
     function Step($text) { Write-Host "`n== $text" -ForegroundColor Cyan }
     function Run($what, [scriptblock]$command) {
         & $command
-        if ($LASTEXITCODE -ne 0) { throw "$what did not work (code $LASTEXITCODE). Check your internet connection and run this again." }
+        if ($LASTEXITCODE -ne 0) { throw "$what did not work (code $LASTEXITCODE). Run this again." }
     }
-    function Download($url, $file) { Run "Downloading $url" { & "$System\curl.exe" -fL --retry 3 --progress-bar -o $file $url } }
+    # Both work inside $temp with short names, because tar cannot open C:\Users\<a Russian name>\...
+    function Download($url, $file) {
+        Push-Location $temp
+        try { Run "Downloading $url (is the internet connection ok?)" { & "$System\curl.exe" -fL --retry 3 --progress-bar -o $file $url } }
+        finally { Pop-Location }
+    }
+    function Unpack($file) {
+        Push-Location $temp
+        try { Run "Unpacking $file" { & "$System\tar.exe" -xf $file } } finally { Pop-Location }
+    }
     function Find-Claude {
         $found = @("$env:USERPROFILE\.local\bin\claude.exe", "$env:APPDATA\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe")
         # The Claude desktop app has the same name, and it would open a window instead of answering.
@@ -45,7 +54,7 @@
     $claude = Find-Claude
     if (-not $claude) {
         Write-Host 'Claude Code writes the reports and is missing, so its own installer runs now.'
-        Download 'https://claude.ai/install.ps1' "$temp\claude.ps1"
+        Download 'https://claude.ai/install.ps1' 'claude.ps1'
         Run 'Installing Claude Code' { & "$System\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$temp\claude.ps1" }
         $claude = Find-Claude
         if (-not $claude) { throw 'Claude Code was not installed. Install it from https://claude.com/claude-code and run this again.' }
@@ -64,8 +73,8 @@
     if ($PSScriptRoot -and (Test-Path "$PSScriptRoot\app\server.py")) {
         $source = $PSScriptRoot
     } else {
-        Download 'https://codeload.github.com/Hamdam23/shortcut/zip/HEAD' "$temp\app.zip"
-        Run 'Unpacking the app' { & "$System\tar.exe" -xf "$temp\app.zip" -C $temp }
+        Download 'https://codeload.github.com/Hamdam23/shortcut/zip/HEAD' 'app.zip'
+        Unpack 'app.zip'
         $source = (Get-ChildItem $temp -Directory | Where-Object { Test-Path "$($_.FullName)\app\server.py" } | Select-Object -First 1).FullName
     }
     if (Test-Path "$Root\pid") {  # stop the version that is running now
@@ -83,10 +92,9 @@
     Step 'Python (a private copy for this app)'
     if (-not (Test-Path $Python) -or (& $Python --version) -ne "Python $PythonVersion") {
         if (Test-Path "$Root\python") { Remove-Item -Recurse -Force "$Root\python" }
-        Download "https://api.nuget.org/v3-flatcontainer/python/$PythonVersion/python.$PythonVersion.nupkg" "$temp\python.zip"
-        New-Item -ItemType Directory "$temp\python" | Out-Null
-        Run 'Unpacking Python' { & "$System\tar.exe" -xf "$temp\python.zip" -C "$temp\python" }
-        Move-Item "$temp\python\tools" "$Root\python"
+        Download "https://api.nuget.org/v3-flatcontainer/python/$PythonVersion/python.$PythonVersion.nupkg" 'python.zip'
+        Unpack 'python.zip'
+        Move-Item "$temp\tools" "$Root\python"
     }
     Run 'Installing the Python packages' {
         & $Python -m pip install -q -U --no-warn-script-location --disable-pip-version-check -r "$Root\requirements.txt"
@@ -94,8 +102,8 @@
 
     Step 'ffmpeg'
     if (-not (Test-Path "$Root\bin\ffprobe.exe")) {
-        Download 'https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip' "$temp\ffmpeg.zip"
-        Run 'Unpacking ffmpeg' { & "$System\tar.exe" -xf "$temp\ffmpeg.zip" -C $temp }
+        Download 'https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip' 'ffmpeg.zip'
+        Unpack 'ffmpeg.zip'
         Get-ChildItem $temp -Recurse -Include ffmpeg.exe, ffprobe.exe | Move-Item -Destination "$Root\bin" -Force
     }
     Remove-Item -Recurse -Force $temp

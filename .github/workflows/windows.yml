@@ -18,7 +18,7 @@ jobs:
       run:
         shell: powershell
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: A user folder with a Russian name
         if: matrix.user == 'russian'
         run: |
@@ -41,7 +41,8 @@ jobs:
       - name: Unit tests
         run: |
           $python = "$env:USERPROFILE\.video-report\python\python.exe"
-          & $python -m pip install -q pytest httpx
+          $env:PATH = "$env:USERPROFILE\.video-report\bin;$env:PATH"
+          & $python -m pip install -q --no-warn-script-location pytest httpx
           & $python -m pytest -q tests
       - name: Use the installed app
         run: |
