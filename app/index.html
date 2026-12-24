@@ -4,7 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Video Report</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23e8a33d'/><path d='M9 9h14M9 16h14M9 23h8' stroke='%2314171c' stroke-width='3' stroke-linecap='round'/></svg>">
+<link rel="icon" href="/icon.svg">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#14171c">
 <style>
 :root {
   color-scheme: dark;
@@ -26,12 +29,12 @@ button:hover, .btn:hover { border-color: var(--dim); text-decoration: none; }
 button.main { background: var(--accent); border-color: var(--accent); color: #14171c; font-weight: 600; }
 button.quiet { background: none; border-color: transparent; color: var(--dim); padding: 6px 10px; }
 button:disabled { opacity: .5; cursor: default; }
-input[type=url] { flex: 1; min-width: 0; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line);
+input[type=url], input[type=password] { flex: 1; min-width: 0; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line);
   border-radius: 8px; padding: 11px 14px; }
 .ask { display: flex; gap: 8px; }
 .option { display: inline-flex; gap: 8px; align-items: center; color: var(--dim); font-size: .93rem; margin: 12px 0 0; }
 .option input { accent-color: var(--accent); width: 17px; height: 17px; }
-.error { color: var(--bad); margin: 10px 0 0; }
+.error { color: var(--bad); margin: 10px 0 0; overflow-wrap: anywhere; }
 .dim { color: var(--dim); font-size: .9rem; }
 h2.list { font-size: 1rem; margin: 40px 0 4px; }
 .job { border-bottom: 1px solid var(--line); padding: 16px 0; }
@@ -90,12 +93,30 @@ let timer, view = 0;
 async function api(path, options = {}) {
   let r;
   try { r = await fetch("/api" + path, options); }
-  catch { throw new Error("The app is not running. Open Video Report from the Dock to start it."); }
+  catch { throw new Error("The server cannot be reached. Check your internet connection."); }
   const body = await r.json().catch(() => ({}));
+  if (r.status === 401 && path !== "/login") { login(); throw new Error(body.detail); }
   if (!r.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Something went wrong (" + r.status + ").");
   return body;
 }
 const post = (path, data) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data || {}) });
+
+function login() {
+  if (app.querySelector("[type=password]")) return;
+  clearTimeout(timer);
+  view++; // answers that are still on their way must not replace this page
+  app.innerHTML = `<div class="narrow"><h1>Video Report</h1><form class="ask">
+    <input type="text" name="username" value="me" autocomplete="username" hidden>
+    <input type="password" required placeholder="Password" aria-label="Password" autocomplete="current-password" autofocus>
+    <button class="main">Log in</button></form><p class="error" role="alert" hidden></p></div>`;
+  const input = app.querySelector("[type=password]"), err = app.querySelector(".error");
+  input.focus();
+  app.querySelector("form").onsubmit = async e => {
+    e.preventDefault();
+    try { await post("/login", { password: input.value }); route(); }
+    catch (x) { err.textContent = x.message; err.hidden = false; input.select(); }
+  };
+}
 
 function progress(t) {
   if (!t) return "";
@@ -113,7 +134,9 @@ function home() {
     <button class="main">Create report</button></form>
     <label class="option"><input type="checkbox"> Better quality (Whisper large-v3, slower)</label>
     <p class="error" role="alert" hidden></p>
-    <h2 class="list">History</h2><div id="jobs"></div></div>`;
+    <h2 class="list">History</h2><div id="jobs"></div>
+    <p><button class="quiet" data-out style="margin-left:-10px">Log out</button></p></div>`;
+  app.querySelector("[data-out]").onclick = async () => { await post("/logout"); route(); };
   const form = app.querySelector("form"), err = app.querySelector(".error");
   form.onsubmit = async e => {
     e.preventDefault();
@@ -151,13 +174,13 @@ function home() {
 function row(j) {
   const t = j.tasks.report, tr = j.tasks.translate, name = esc(j.title || j.url);
   const facts = [j.channel, j.duration && hms(j.duration), j.quality === "better" && "large-v3", new Date(j.created_at * 1000).toLocaleDateString()];
-  const file = t.status === "needs_file" || t.status === "failed";
+  const stopped = t.status === "needs_file" || t.status === "failed", file = stopped && !j.has_transcript;
   return `<div class="job"><div class="top"><div>${t.status === "done" ? `<a class="name" href="#/${j.id}">${name}</a>` : `<span class="name">${name}</span>`}
     <div class="dim">${facts.filter(Boolean).map(esc).join(" · ")}${j.has_transcript ? ` · <a href="#/${j.id}/transcript">Transcript</a>` : ""}</div></div>
     <button class="quiet" data-do="delete" data-id="${j.id}" aria-label="Delete ${name}">Delete</button></div>
     ${progress(t)}${active(tr) ? progress(tr) : ""}
-    ${file ? `<label class="drop" data-id="${j.id}">Drop an audio or video file here, or click to choose one<input type="file" accept="audio/*,video/*,.mkv,.opus"></label>` : ""}
-    ${file || t.status === "waiting" ? `<button data-do="retry" data-id="${j.id}">Try again now</button>` : ""}</div>`;
+    ${file ? `<label class="drop" data-id="${j.id}">Drop an audio or video file here, or tap to choose one<input type="file" accept="audio/*,video/*,.mkv,.opus"></label>` : ""}
+    ${stopped || t.status === "waiting" ? `<button data-do="retry" data-id="${j.id}">Try again now</button>` : ""}</div>`;
 }
 
 function dropZone(root, done) {
@@ -168,7 +191,7 @@ function dropZone(root, done) {
     try { await api(`/jobs/${zone.dataset.id}/file?name=${encodeURIComponent(file.name)}`, { method: "PUT", body: file }); }
     catch (x) { alert(x.message); }
     zone.classList.remove("busy");
-    zone.firstChild.textContent = "Drop an audio or video file here, or click to choose one";
+    zone.firstChild.textContent = "Drop an audio or video file here, or tap to choose one";
     done();
   };
   root.addEventListener("change", e => { const z = e.target.closest(".drop"); if (z) send(z, e.target.files[0]); });
@@ -244,7 +267,7 @@ async function route() {
   if (!id) return home();
   app.innerHTML = `<p class="dim">Loading</p>`;
   try { await (page === "transcript" ? transcript(id) : report(id)); }
-  catch (x) { app.innerHTML = `<p><a href="#/">All videos</a></p><p class="error">${esc(x.message)}</p>`; }
+  catch (x) { if (!app.querySelector("[type=password]")) app.innerHTML = `<p><a href="#/">All videos</a></p><p class="error">${esc(x.message)}</p>`; }
 }
 addEventListener("hashchange", route);
 route();

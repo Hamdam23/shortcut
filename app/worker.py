@@ -1,8 +1,6 @@
 """One background thread that works through the queue, one task at a time."""
 import json
-import os
 import shutil
-import subprocess
 import sys
 import threading
 import time
@@ -43,7 +41,6 @@ def loop():
 def work(task):
     job = db.one("select * from jobs where id=?", task["job_id"])
     ctx = pipeline.Ctx(job, task["id"])
-    awake = keep_awake()
 
     def finish(status, error="", **more):
         db.update("tasks", task["id"], status=status, error=error, finished_at=time.time(), **more)
@@ -73,14 +70,6 @@ def work(task):
             return
         traceback.print_exc()
         finish("failed", str(e)[:600] or type(e).__name__)
-    finally:
-        if awake:
-            awake.terminate()
-
-
-def keep_awake():
-    if shutil.which("caffeinate"):
-        return subprocess.Popen(["caffeinate", "-ims", "-w", str(os.getpid())])
 
 
 def get_transcript(ctx):
@@ -141,7 +130,7 @@ def transcribe(ctx, audio, model):
         raise RuntimeError("No speech was found in this audio.")
     if len(list(parts)) >= 3 and speech.is_loop([s["x"] for s in segments[:3]]) and len(segments) <= 3:
         raise RuntimeError("The transcript is only repeated text. Try the better quality option.")
-    return {"segments": segments, "duration": state["duration"], "source": model.split("/")[-1],
+    return {"segments": segments, "duration": state["duration"], "source": f"Whisper {model}",
             "unclear": sum(p["redone"] == 3 for p in parts)}
 
 

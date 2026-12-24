@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""The real test, through the running LaunchAgent: ./verify.py
+"""The real test, through the running service: sudo ./verify.py
 Uses the finished report if there is one, otherwise it creates it first."""
 import json
-import os
 import random
 import re
 import subprocess
@@ -13,14 +12,15 @@ import urllib.request
 from pathlib import Path
 
 VIDEO = "Lyw2rz4m-Nw"
-ROOT = Path.home() / ".video-report"
-URL = f"http://127.0.0.1:{(ROOT / 'port').read_text()}"
+ROOT = Path("/opt/video-report")
+SETTINGS = dict(line.split("=", 1) for line in Path("/etc/video-report.env").read_text().splitlines() if "=" in line)
+URL, PUBLIC = f"http://127.0.0.1:{SETTINGS['PORT']}", f"https://{SETTINGS['DOMAIN']}"
 failed = []
 
 
 def api(path, data=None):
     body = json.dumps(data).encode() if data is not None else None
-    req = urllib.request.Request(URL + "/api" + path, body, {"Content-Type": "application/json"})
+    req = urllib.request.Request(URL + "/api" + path, body, {"Content-Type": "application/json", "Authorization": "Bearer " + SETTINGS["APP_PASSWORD"]})
     with urllib.request.urlopen(req, timeout=300) as r:
         return json.load(r)
 
@@ -40,13 +40,20 @@ def words(text):
     return [w for w in re.findall(r"\w+", text.lower()) if len(w) > 2]
 
 
-agent = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/local.video-report"], capture_output=True, text=True).stdout
-check("runs under launchd", "state = running" in agent, "local.video-report")
+state = subprocess.run(["systemctl", "is-active", "video-report"], capture_output=True, text=True).stdout.strip()
+check("runs as a service", state == "active", state)
+try:
+    with urllib.request.urlopen(PUBLIC, timeout=20) as r:
+        check("public address", b"Video Report" in r.read(), PUBLIC)
+except OSError as e:
+    check("public address", False, f"{PUBLIC}: {e}")
 for name, c in api("/health?deep=1")["checks"].items():
     check(name, c["ok"], c["info"])
 
 job = next((j for j in api("/jobs") if j["video_id"] == VIDEO), None)
 job_id = job["id"] if job else api("/jobs", {"url": f"https://www.youtube.com/watch?v={VIDEO}"})["id"]
+if job and job["tasks"]["report"]["status"] in ("failed", "needs_file"):
+    api(f"/jobs/{job_id}/retry", {})  # finished steps are kept
 last, began = "", time.time()
 while True:
     try:
@@ -61,7 +68,7 @@ while True:
     if task["status"] == "done":
         break
     if task["status"] in ("failed", "needs_file"):
-        sys.exit(f"\nStopped. Open {URL} to retry or to drop in a file.")
+        sys.exit(f"\nStopped. Open {PUBLIC} to retry or to drop in a file.")
     time.sleep(5)
 
 md = api(f"/jobs/{job_id}/report")["markdown"]
@@ -88,7 +95,7 @@ for t, q, text in random.sample(questions, min(5, len(questions))):
     share = sum(w in words(said) for w in words(ru)) / max(1, len(words(ru)))
     check(f"{t} {q}", share >= 0.5, f"{share:.0%} of the words found\n        report:     {ru}\n        transcript: {said[:300]}")
 
-print(f"\n{len(questions)} questions. Report: {URL}/#/{job_id}\nMarkdown: {out}")
+print(f"\n{len(questions)} questions. Report: {PUBLIC}/#/{job_id}\nMarkdown: {out}")
 if failed:
     sys.exit("\nFailed: " + ", ".join(failed))
 print("\nEverything passed.")

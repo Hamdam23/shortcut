@@ -2,12 +2,10 @@ import os
 import shutil
 from pathlib import Path
 
-# Everything lives outside Documents/Desktop: macOS blocks LaunchAgents from reading those.
 HOME = Path(os.environ.get("VIDEO_REPORT_HOME") or Path.home() / ".video-report")
 DATA = HOME / "data"
 MEDIA = DATA / "media"
 EMPTY = DATA / "empty"  # working directory for claude, so it finds no project files
-PORT_FILE = HOME / "port"
 for d in (MEDIA, EMPTY):
     d.mkdir(parents=True, exist_ok=True)
 
@@ -15,9 +13,10 @@ CLAUDE = os.environ.get("CLAUDE_BIN") or shutil.which("claude") or "claude"
 REPORT_MODEL = os.environ.get("REPORT_MODEL") or "sonnet"
 PARALLEL = int(os.environ.get("REPORT_PARALLEL") or 3)
 
+PASSWORD = os.environ.get("APP_PASSWORD") or ""
 WHISPER = {
-    "normal": "mlx-community/whisper-large-v3-turbo",
-    "better": "mlx-community/whisper-large-v3-mlx",
+    "normal": os.environ.get("WHISPER_MODEL") or "large-v3-turbo",
+    "better": "large-v3",
 }
 
 
