@@ -1,21 +1,8 @@
 import os
-import socket
 import sys
 
 from .config import HOME, PORT_FILE, WINDOWS
-
-
-def free(port):
-    with socket.socket() as s:
-        if not WINDOWS:  # there this option would allow a port that is in use
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            s.bind(("127.0.0.1", port))
-        except OSError:
-            return False
-    with socket.socket() as s:  # someone listening on all interfaces also counts
-        s.settimeout(0.3)
-        return s.connect_ex(("127.0.0.1", port)) != 0
+from .share import free
 
 
 def choose():

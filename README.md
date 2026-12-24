@@ -10,9 +10,16 @@ Needs a 64-bit Windows 10 or 11 and about 4 GB of free disk. Open **PowerShell**
 irm https://raw.githubusercontent.com/Hamdam23/shortcut/HEAD/install.ps1 | iex
 ```
 
-It installs Claude Code if it is missing and asks for the login, puts everything else (Python, ffmpeg, Whisper) in
-`%USERPROFILE%\.video-report`, and makes a **Video Report** icon on the desktop. The app starts with Windows, so unfinished
+It installs Claude Code if it is missing and asks for the login, puts Python, ffmpeg and the app in
+`%USERPROFILE%\.video-report` and the Whisper model in `%USERPROFILE%\.cache\huggingface`, and makes a **Video Report** icon on the desktop. The app starts with Windows, so unfinished
 videos continue. With an NVIDIA card Whisper runs on it, otherwise on the processor.
+
+## On a phone or another laptop
+
+On the computer with Video Report press **Open on phone or laptop**, under the history. Windows asks for permission once.
+Then scan the code with the phone, or open the address on the laptop and type the password. Both have to be in the same
+Wi-Fi, and the computer has to stay on. It is off until you turn it on. Turn it off in a public Wi-Fi: the connection is
+plain http, protected by the password and the Wi-Fi only.
 
 ## Mac: install or update
 
@@ -63,7 +70,10 @@ Windows (this also deletes the reports):
 taskkill /F /T /PID (Get-Content ~\.video-report\pid)
 Remove-Item -Recurse -Force ~\.video-report
 'Desktop', 'Programs', 'Startup' | ForEach-Object { Remove-Item "$([Environment]::GetFolderPath($_))\Video Report.lnk" }
+Remove-Item -Recurse -Force ~\.cache\huggingface\hub\models--*faster-whisper*
 ```
+
+If you used it on other devices, also run this as administrator: `netsh advfirewall firewall delete rule name="Video Report"`
 
 Mac:
 

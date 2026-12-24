@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
@@ -97,6 +98,42 @@ for _ in range(100):
         break
 time.sleep(3)
 check("the icon starts the app", len(programs("--log")) == 1 and "Video Report" in api("/"), str(programs("--log")))
+
+
+
+
+def status(url, data=None):
+    request = urllib.request.Request(url, json.dumps(data).encode() if data else None, {"Content-Type": "application/json"})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=10) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except OSError:
+        return "closed"
+
+
+def share(on):
+    url = f"http://127.0.0.1:{(ROOT / 'port').read_text()}/api/share"
+    request = urllib.request.Request(url, json.dumps({"on": on}).encode(), {"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=90) as r:
+        return json.load(r)
+
+
+s = share(True)
+check("opens for other devices", s["on"] and s["urls"] and s["code"].startswith("data:image/svg"), str(s["urls"]))
+url = s["urls"][0]
+check("they need the password", (status(url), status(url + "/api/jobs"), status(url + "/api/login", {"password": "wrong"}),
+                                 status(url + "/api/login", {"password": s["password"]})) == (200, 401, 401, 200))
+rule = subprocess.run(["netsh", "advfirewall", "firewall", "show", "rule", "name=Video Report", "verbose"], capture_output=True).stdout.decode("oem")
+check("Windows lets them in, only from the home network", "LocalSubnet" in rule and "pythonw.exe" in rule and rule.count("Rule Name") == 1, rule)
+subprocess.run(["taskkill", "/F", "/T", "/PID", (ROOT / "pid").read_text()], check=True, capture_output=True)
+time.sleep(1)
+launch()
+check("stays open after a restart", status(url) == 200, url)
+share(False)
+time.sleep(1)
+check("closed again when turned off", status(url) == "closed")
 
 if len(sys.argv) > 1:
     import ctranslate2, onnxruntime  # noqa: E401, F401

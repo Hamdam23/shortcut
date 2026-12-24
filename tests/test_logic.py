@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from app import db, frames, llm, pipeline, proc, render, server, speech, worker, youtube
+from app import db, frames, llm, pipeline, proc, render, server, share, speech, worker, youtube
 from app.config import hms, parse_hms
 
 
@@ -241,6 +241,34 @@ def test_api(client):
 def test_other_websites_are_blocked(client):
     assert client.get("/api/jobs", headers={"host": "evil.com"}).status_code == 403
     assert client.post("/api/jobs", json={"url": "x"}, headers={"origin": "https://evil.com"}).status_code == 403
+
+
+def test_other_devices_need_the_password(client):
+    async def outside(scope, receive, send):
+        await server.app({**scope, "from_outside": True}, receive, send)
+
+    state = share.load()
+    share.new_password(state)
+    share.save({**state, "on": True})
+    old = state["password"]
+    phone = TestClient(outside, base_url="http://192.168.1.20:8766")
+    job = client.post("/api/jobs", json={"url": "https://youtu.be/bbbbbbbbbbb"}).json()["id"]
+    assert phone.get("/").status_code == 200
+    for method, path in (("GET", "/api/jobs"), ("GET", "/api/share"), ("DELETE", f"/api/jobs/{job}"), ("GET", "/api/health")):
+        assert phone.request(method, path).status_code == 401
+    assert phone.get("/api/jobs", headers={"Host": "127.0.0.1", "Cookie": "session=9999999999.ab"}).status_code == 401
+    assert phone.post("/api/login", json={"password": "wrong"}).status_code == 401
+    assert phone.post("/api/login", json={"password": old.upper()}).status_code == 200  # phones like to start with a capital
+    assert job in [j["id"] for j in phone.get("/api/jobs").json()]
+    assert phone.get("/api/share").status_code == 403 and phone.post("/api/share", json={"on": False}).status_code == 403
+    assert phone.post(f"/api/jobs/{job}/retry", headers={"Origin": "http://evil.example"}).status_code == 403
+    share.new_password(state)
+    share.save({**state, "on": True})
+    assert phone.get("/api/jobs").status_code == 401  # a new password logs everybody out
+    codes = [phone.post("/api/login", json={"password": old}).status_code for _ in range(share.TRIES + 1)]
+    assert codes[0] == 401 and codes[-1] == 429
+    assert phone.post("/api/login", json={"password": state["password"]}).status_code == 429
+    assert client.get("/api/jobs").status_code == 200  # this computer never needs it
 
 
 def test_delete_stops_a_running_job():

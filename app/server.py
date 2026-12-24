@@ -11,14 +11,19 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from . import db, llm, pipeline, proc, render, worker, youtube
+from . import db, llm, pipeline, proc, render, share, worker, youtube
 from .config import CLAUDE, PYTHON, hms
 
 
 @asynccontextmanager
 async def lifespan(_):
     worker.start()
+    try:
+        share.start(app)
+    except Exception as e:  # this computer can still use the app
+        print("other devices cannot connect:", e, flush=True)
     yield
+    share.stop()
     proc.stop_all()
 
 
@@ -26,16 +31,62 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 
 
 @app.middleware("http")
-async def only_this_page(request: Request, call_next):
-    """There is no login, so other websites open in the browser must not be able to use this server."""
-    host = request.headers.get("host", "").rsplit(":", 1)[0]
-    origin = request.headers.get("origin")
-    if host not in ("127.0.0.1", "localhost") or (origin and origin != f"http://{request.headers['host']}"):
+async def guard(request: Request, call_next):
+    """Other websites open in the browser must not be able to use this server, and other devices need the password."""
+    host, origin, path = request.headers.get("host", ""), request.headers.get("origin"), request.url.path
+    outside = request.scope.get("from_outside", False)
+    if (origin and origin != f"http://{host}") or (not outside and host.rsplit(":", 1)[0] not in ("127.0.0.1", "localhost")):
         return JSONResponse({"detail": "Not allowed"}, 403)
+    if outside and path not in ("/", "/api/login"):
+        if not share.valid_session(request.cookies.get("session")):
+            return JSONResponse({"detail": "Please log in."}, 401)
+        if path.startswith("/api/share"):
+            return JSONResponse({"detail": "This can only be changed on the computer with Video Report."}, 403)
     response = await call_next(request)
-    response.headers["Content-Security-Policy"] = ("default-src 'none'; script-src 'self' 'unsafe-inline'; "
-                                                   "style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'")
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; "
+        "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     return response
+
+
+class Login(BaseModel):
+    password: str
+
+
+@app.post("/api/login")
+def login(data: Login, request: Request):
+    if share.blocked(request.client.host):
+        raise HTTPException(429, "Too many wrong passwords. Try again in 15 minutes.")
+    if not share.right_password(request.client.host, data.password):
+        raise HTTPException(401, "Wrong password.")
+    response = JSONResponse({"ok": True})
+    response.set_cookie("session", share.new_session(), max_age=share.DAYS * 86400, httponly=True, samesite="lax")
+    return response
+
+
+class Share(BaseModel):
+    on: bool
+    new_password: bool = False
+
+
+@app.get("/api/share")
+def sharing():
+    return share.view()
+
+
+@app.post("/api/share")
+def change_sharing(change: Share):
+    try:
+        if change.new_password:
+            state = share.load()
+            share.new_password(state)
+            share.save(state)
+        share.turn_on(app) if change.on else share.turn_off()
+    except share.Refused as e:
+        raise HTTPException(409, str(e))
+    return share.view()
 
 
 class NewJob(BaseModel):
