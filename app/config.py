@@ -25,7 +25,8 @@ if WINDOWS:
     PYTHON = str(folder / "python.exe")  # the app itself runs in pythonw.exe, which has no console
     os.environ["PATH"] = os.pathsep.join([str(HOME / "bin"), str(folder / "Scripts"), os.environ.get("PATH", "")])
     # For child processes: Windows would use an old code page for Russian text, and packages of another Python.
-    os.environ.update(PYTHONUTF8="1", PYTHONNOUSERSITE="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1")
+    os.environ.update(PYTHONUTF8="1", PYTHONNOUSERSITE="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1",
+                      HF_HUB_VERBOSITY="error")
 
 CLAUDE = os.environ.get("CLAUDE_BIN") or shutil.which("claude") or "claude"
 REPORT_MODEL = os.environ.get("REPORT_MODEL") or "sonnet"

@@ -31,7 +31,8 @@
             Where-Object { $_ -notmatch 'WindowsApps|AnthropicClaude' })
         $found | Where-Object { Test-Path $_ } | Select-Object -First 1
     }
-    function New-Shortcut($folder, $arguments) {
+    function New-Shortcut($place, $arguments) {
+        $folder = [Environment]::GetFolderPath($place, 'Create')
         $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $folder 'Video Report.lnk'))
         $link.TargetPath = "$Root\python\pythonw.exe"
         $link.Arguments = "-s -m app.launch $arguments"
@@ -132,9 +133,9 @@
         }
 
         Step 'Icons and start'
-        New-Shortcut ([Environment]::GetFolderPath('Desktop')) ''
-        New-Shortcut ([Environment]::GetFolderPath('Programs')) ''
-        New-Shortcut ([Environment]::GetFolderPath('Startup')) '--no-page'  # unfinished videos continue after a restart
+        New-Shortcut 'Desktop' ''
+        New-Shortcut 'Programs' ''
+        New-Shortcut 'Startup' '--no-page'  # unfinished videos continue after a restart
         Run 'Starting the app' { & $Python -m app.launch --no-page }
     } finally { Pop-Location }
 

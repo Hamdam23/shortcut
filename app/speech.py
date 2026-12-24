@@ -247,8 +247,10 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--device"]:
         print(device())
     elif sys.argv[1:] in (["--download"], ["--try-card"]):  # for install.ps1
-        from faster_whisper import download_model
-        os.chdir(get_model(WHISPER["normal"], download_model))
+        from faster_whisper import utils
+        from tqdm import tqdm
+        utils.disabled_tqdm = tqdm  # faster-whisper hides the progress, and this is a big download
+        os.chdir(utils.download_model(WHISPER["normal"]))
         if sys.argv[1] == "--try-card":
             on_card()
     else:
