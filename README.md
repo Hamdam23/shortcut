@@ -14,6 +14,16 @@ It installs Claude Code if it is missing and asks for the login, puts Python, ff
 `%USERPROFILE%\.video-report` and the Whisper model in `%USERPROFILE%\.cache\huggingface`, and makes a **Video Report** icon on the desktop. The app starts with Windows, so unfinished
 videos continue. With an NVIDIA card Whisper runs on it, otherwise on the processor.
 
+## The report
+
+- **Overview**: every question is a coloured tile. Press one to see what was said and a better answer.
+- **Cards**: practise the same questions yourself. What you know is remembered in that browser.
+- **Pictures**: up to 10 hard answers, drawn step by step.
+- **Full text**: everything, with Markdown to copy or download.
+
+Short answers and pictures are made right after the report, while you can already read it. For an older report press
+**Make them** on its Overview.
+
 ## On a phone or another laptop
 
 On the computer with Video Report press **Open on phone or laptop**, under the history. Windows asks for permission once.
@@ -92,4 +102,4 @@ rm -rf ~/.video-report ~/Library/LaunchAgents/local.video-report.plist "$HOME/Ap
 On a push, GitHub installs and uses the app on a real Windows machine (`tests/check_windows.py`).
 
 `app/speech.py` speech to text, `app/pipeline.py` the report steps, `app/llm.py` the `claude -p` call,
-`app/frames.py` code on screen, `app/render.py` Markdown, `app/worker.py` the queue, `app/server.py` and `app/index.html` the page.
+`app/frames.py` code on screen, `app/render.py` Markdown, `app/visual.py` tiles, cards and pictures, `app/worker.py` the queue, `app/server.py` and `app/index.html` the page.

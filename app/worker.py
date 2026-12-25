@@ -7,7 +7,7 @@ import threading
 import time
 import traceback
 
-from . import db, frames, llm, pipeline, proc, speech, youtube
+from . import db, frames, llm, pipeline, proc, speech, visual, youtube
 from .config import MAC, MEDIA, PYTHON, WHISPER, WINDOWS, hms
 
 wake = threading.Event()
@@ -51,12 +51,16 @@ def work(task):
     try:
         if task["kind"] == "translate":
             pipeline.translate(ctx, db.get_step(job["id"], "transcript"))
+        elif task["kind"] == "visual":
+            visual.make(ctx)
         else:
             transcript = ctx.cached("transcript", lambda: get_transcript(ctx))
             job = ctx.job = db.one("select * from jobs where id=?", job["id"])
             pipeline.report(ctx, transcript, lambda questions: frames.add_code(
                 ctx, questions, folder(job["id"]), job["file"], transcript["duration"]))
             shutil.rmtree(MEDIA / job["id"], ignore_errors=True)  # audio is only needed until here
+            if db.get_step(job["id"], "bounds")["is_interview"]:  # the report can be read while the pictures are made
+                db.add_task(job["id"], "visual")
         finish("done", stage="Done", detail="", frac=1)
     except proc.Cancelled:
         if not proc.stopping.is_set():

@@ -103,6 +103,7 @@
         Unpack 'python.zip'
         Move-Item "$temp\tools" "$Root\python"
     }
+    Write-Host 'Installing packages. The first time this takes a while and shows nothing. Please wait.'
     Run 'Installing the Python packages' {
         & $Python -m pip install -q -U --no-warn-script-location --disable-pip-version-check -r "$Root\requirements.txt"
     }

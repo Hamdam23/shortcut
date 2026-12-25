@@ -1,3 +1,4 @@
+import json
 import sys
 import time
 
@@ -5,7 +6,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from app import db, frames, llm, pipeline, proc, render, server, share, speech, worker, youtube
+from app import db, frames, llm, pipeline, proc, render, server, share, speech, visual, worker, youtube
 from app.config import hms, parse_hms
 
 
@@ -216,6 +217,90 @@ def test_screen_ranges_are_shared():
     assert frames.groups(qs, ans, 8640) == [[1975, 2280, ["a", "b"]]]
 
 
+# ---------- overview, cards, pictures ----------
+
+def interview(monkeypatch, asked):
+    """A finished report with two questions, and a Claude that answers with asked(schema properties)."""
+    ctx = make_job()
+
+    def x(s, asked_by, en):
+        return {"id": f"{s:06d}-1", "s": s, "kind": "question", "topic": en, "question_en": en, "question_ru": "Что?", "asked_by": asked_by}
+
+    def a(verdict):
+        return {"answer": "At 0:01:40: <b>yes</b>", "reaction": "", "verdict": verdict, "verdict_reason": "Wrong.", "senior_answer": "No.",
+                "code": "int a;", "code_language": "java", "screen_from": "", "screen_to": ""}
+    point = [{"timestamp": "0:05:00", "text": "Good."}]
+    for key, value in {
+            "transcript": {"segments": [{"t": 0, "e": 400, "x": "а"}], "duration": 400, "source": "x"},
+            "bounds": {"is_interview": True, "title_en": "T", "summary": "", "people": [{"name": "Ann", "role": "Candidate", "evidence": ""}], "start": 90, "end": 300},
+            "summary": {"overview": "", "strengths": point, "weaknesses": [], "study": [], "level": "Middle", "promo_before": "", "promo_after": "",
+                        "top10": [{"topic": "Volatile", "why": "Learn it.", "timestamps": ["0:01:40"]}]},
+            "sections": {"before": {"topics": []}, "after": {"topics": []}, "questions": [x(100, "Oleg", "Is it atomic?"), x(200, "candidate", "How do you release?")]},
+            "answer:000100-1": a("wrong"), "answer:000200-1": a("correct")}.items():
+        db.put_step(ctx.id, key, value)
+    monkeypatch.setattr(llm, "ask", lambda job, task, data, schema, **k: asked(schema["properties"], data))
+    return ctx
+
+
+PLAN = {"headline": "Threads are weak", "sections": [{"name": "Java", "first": 2}, {"name": "Nothing", "first": 9}],
+        "tiles": [{"n": 1, "label": "atomic?", "technical": True}, {"n": 77, "label": "x", "technical": True}],
+        "study": [{"n": 1, "line": "Read about it."}],
+        "pictures": [{"questions": [1, 55], "name": "count++", "show": ""}, {"questions": [1], "name": "again", "show": ""}, {"questions": [55], "name": "none", "show": ""}]}
+
+
+def test_visual_page_with_and_without_the_short_texts(monkeypatch):
+    tries = []
+
+    def asked(want, data):
+        if "headline" in want:
+            return PLAN
+        if "items" in want:
+            return {"items": [{"n": 1, "said": "Yes", "good": "No"}, {"n": 2, "said": "", "good": ""}]}
+        tries.append(data)
+        return {**visual.EXAMPLE, "steps": visual.EXAMPLE["steps"][:1]} if len(tries) == 1 else visual.EXAMPLE
+
+    ctx = interview(monkeypatch, asked)
+    job = db.one("select * from jobs where id=?", ctx.id)
+    old = visual.view(job)
+    assert not old["made"] and old["pictures"] == [] and [q["label"] for q in old["questions"]] == ["Is it atomic?", "How do you release?"]
+    assert "&lt;b&gt;" in old["questions"][0]["said_long"] and "&amp;t=100s" in old["questions"][0]["said_long"]
+    assert [q["technical"] for q in old["questions"]] == [True, False] and old["study"][0]["questions"] == [1]
+    visual.make(ctx)
+    assert len(tries) == 2 and "there must be 4 to 7 steps" in tries[1]  # told what to fix, and nothing drawn twice
+    new = visual.view(job)
+    assert new["made"] and new["headline"] == "Threads are weak" and new["questions"][0]["good"] == "No"
+    assert new["sections"] == [{"first": 1, "name": "Java"}]  # starts at the first question, and no section without questions
+    assert [(p["name"], p["questions"]) for p in new["pictures"]] == [("count++", [1])]
+    visual.make(ctx)
+    assert len(tries) == 2
+
+
+def test_pictures_that_would_look_broken_are_found():
+    def broken(change):
+        p = json.loads(json.dumps(visual.EXAMPLE))
+        change(p)
+        return visual.problems(p)
+    assert broken(lambda p: None) == []
+    assert "on top of" in broken(lambda p: p["boxes"][1].update(place="left"))[0]
+    assert "there is no box z" in broken(lambda p: p["steps"][1]["arrows"][0].update(end="z"))[0]
+    assert "must set b" in broken(lambda p: p["steps"][0]["values"].pop(1))[0]
+    assert "longer than" in broken(lambda p: p["steps"][1]["values"][0].update(text="x" * 40))[0]
+    assert "needs items" in broken(lambda p: p["boxes"][2].update(kind="cells"))[0]
+    down = {"id": "low", "label": "", "kind": "text", "row": 3, "place": "left"}
+
+    def through(p):
+        p["boxes"].append(down)
+        p["steps"][0]["values"].append(visual.value("low", "x"))
+        p["steps"][0]["arrows"] = [visual.arrow("a", "low", "x")]
+    assert broken(through) == ["step 1: the arrow from a to low goes through box m"]
+
+
+def test_a_picture_that_stays_broken_is_left_out(monkeypatch):
+    ctx = interview(monkeypatch, lambda want, data: PLAN if "headline" in want else {"items": []} if "items" in want else {**visual.EXAMPLE, "steps": []})
+    visual.make(ctx)
+    assert visual.view(db.one("select * from jobs where id=?", ctx.id))["pictures"] == []
+
+
 # ---------- server ----------
 
 @pytest.fixture
@@ -236,6 +321,16 @@ def test_api(client):
     assert client.put(f"/api/jobs/{job}/file?name=../../a.mp3", content=b"not audio").status_code == 400
     assert client.delete(f"/api/jobs/{job}").status_code == 200 and client.get(f"/api/jobs/{job}").status_code == 404
     assert client.get("/").status_code == 200
+
+
+def test_visuals_are_made_on_request(client, monkeypatch):
+    ctx = interview(monkeypatch, None)
+    assert client.get(f"/api/jobs/{ctx.id}/visual").json()["is_interview"] and "visual" not in client.get(f"/api/jobs/{ctx.id}").json()["tasks"]
+    for _ in range(2):
+        assert client.post(f"/api/jobs/{ctx.id}/visual").status_code == 200
+    assert client.get(f"/api/jobs/{ctx.id}").json()["tasks"]["visual"]["status"] == "queued"
+    unfinished = client.post("/api/jobs", json={"url": "https://youtu.be/ccccccccccc"}).json()["id"]
+    assert client.get(f"/api/jobs/{unfinished}/visual").status_code == 409 and client.post(f"/api/jobs/{unfinished}/visual").status_code == 409
 
 
 def test_other_websites_are_blocked(client):

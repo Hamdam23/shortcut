@@ -11,7 +11,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from . import db, llm, pipeline, proc, render, share, worker, youtube
+from . import db, llm, pipeline, proc, render, share, visual, worker, youtube
 from .config import CLAUDE, PYTHON, hms
 
 
@@ -209,7 +209,24 @@ def finished(job_id):
 def report(job_id: str):
     md = render.markdown(finished(job_id))
     html, toc = render.html(md)
-    return {"markdown": md, "html": html, "toc": toc}
+    return {"markdown": md, "html": html, "toc": toc, "is_interview": db.get_step(job_id, "bounds")["is_interview"]}
+
+
+@app.get("/api/jobs/{job_id}/visual")
+def visuals(job_id: str):
+    return visual.view(finished(job_id))
+
+
+@app.post("/api/jobs/{job_id}/visual")
+def make_visuals(job_id: str):
+    finished(job_id)
+    if not db.get_step(job_id, "bounds")["is_interview"]:
+        raise HTTPException(409, "Only an interview has questions to practise.")
+    task = db.one("select status from tasks where job_id=? and kind='visual'", job_id)
+    if not task or task["status"] in ("failed", "done"):
+        db.add_task(job_id, "visual")
+        worker.wake.set()
+    return {"ok": True}
 
 
 @app.get("/api/jobs/{job_id}/report.md")
